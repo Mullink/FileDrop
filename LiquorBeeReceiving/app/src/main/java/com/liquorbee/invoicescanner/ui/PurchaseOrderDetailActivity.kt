@@ -28,6 +28,8 @@ import com.liquorbee.invoicescanner.network.PurchaseOrderHeaderDto
 import com.liquorbee.invoicescanner.network.PurchaseOrderLineDto
 import com.liquorbee.invoicescanner.network.QuanticInventorySearchResultDto
 import com.liquorbee.invoicescanner.network.SessionManager
+import com.liquorbee.invoicescanner.network.ScanOrderReview
+import com.liquorbee.invoicescanner.network.ScanItemRemoval
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -49,7 +51,7 @@ class PurchaseOrderDetailActivity : AppCompatActivity() {
     private var originalLineSnapshots: Map<Long, LineSnapshot> = emptyMap()
     private lateinit var lineAdapter: PurchaseOrderLineAdapter
 
-    // Removing a line only hides it and adjusts the total on-screen - the actual
+    // Removing a non-scanned line only hides it and adjusts the total on-screen - the actual
     // Products/RemoveInvoiceLine call for each of these goes out from saveChanges(), matching the
     // web's removeLine()/saveChanges() split exactly (see pos-purchase-orders.ts).
     private val pendingRemovedLineIds = mutableListOf<Long>()
@@ -60,11 +62,13 @@ class PurchaseOrderDetailActivity : AppCompatActivity() {
     private var invoiceQuery = ""
     private var initialScanViewChosen = false
     private var reviewLineIds = emptySet<Long>()
+    private var scanReview: ScanOrderReview? = null
     private fun needsReview(line: PurchaseOrderLineDto) = line.lineId in reviewLineIds || line.needsDoubleCheck || line.isNotLinked || line.hasDuplicates
     private var isScanned = false
     private var scanReady = false
     private var returningFromReview = false
     private fun openScanReview(lineId: Long? = null) {
+        if (saving || receiving) return
         if (hasUnsavedChanges()) { showMessage("Save your current changes before reviewing the scan.", true); return }
         returningFromReview = true
         startActivity(Intent(this, ScanOrderReviewActivity::class.java)
@@ -275,7 +279,7 @@ class PurchaseOrderDetailActivity : AppCompatActivity() {
         }
     }
 
-    private fun load() {
+    private fun load(onFinished: () -> Unit = {}) {
         binding.progressLoading.visibility = View.VISIBLE
         binding.textLoadError.visibility = View.GONE
         binding.detailContent.visibility = View.GONE
@@ -298,10 +302,12 @@ class PurchaseOrderDetailActivity : AppCompatActivity() {
 
                 isScanned = !h?.ocrBatchId.isNullOrBlank() || intent.getBooleanExtra("scannedInvoice", false)
                 scanReady = false
+                scanReview = null
                 binding.scanReviewPanel.visibility = if(isScanned) View.VISIBLE else View.GONE
                 if(isScanned) {
                     try {
                         val review = api.getOrderCorrections(invoiceId)
+                        scanReview = review
                         reviewLineIds = review.lines.filter { it.needsReview }.map { it.lineId }.toSet()
                         val count = reviewLineIds.size
                         scanReady = review.isEditable && review.readyForPricing
@@ -325,6 +331,8 @@ class PurchaseOrderDetailActivity : AppCompatActivity() {
                 binding.progressLoading.visibility = View.GONE
                 binding.textLoadError.visibility = View.VISIBLE
                 binding.textLoadError.text = "Failed to load this order: ${apiError(e)}"
+            } finally {
+                onFinished()
             }
         }
     }
@@ -354,12 +362,70 @@ class PurchaseOrderDetailActivity : AppCompatActivity() {
             onReview={ lineId -> openScanReview(lineId) },onChanged={ updateActualTotal();refreshButtonStates() },
             onRemoved={ position ->
                 val item=visible[position]
-                pendingRemovedLineIds.add(item.lineId)
-                lines.removeAll { it.lineId==item.lineId }
-                renderInvoicePage();updateActualTotal();refreshButtonStates()
+                if(isScanned) requestScannedItemRemoval(item)
+                else {
+                    pendingRemovedLineIds.add(item.lineId)
+                    lines.removeAll { it.lineId==item.lineId }
+                    renderInvoicePage();updateActualTotal();refreshButtonStates()
+                }
             })
         binding.recyclerLines.adapter=lineAdapter
         binding.recyclerLines.scrollToPosition(0)
+    }
+
+    private fun requestScannedItemRemoval(item: PurchaseOrderLineDto) {
+        if (saving || receiving || header?.status != "STAGED") return
+        if (hasUnsavedChanges()) {
+            showMessage("Save your current changes before deleting an item.", true)
+            return
+        }
+        val review = scanReview
+        val row = review?.lines?.firstOrNull { it.lineId == item.lineId }
+        if (review?.isEditable != true || row == null) {
+            showMessage("Reload the invoice review before deleting this item.", true)
+            return
+        }
+        val name = item.displayName ?: item.itemName ?: item.itemCode ?: "This item"
+        AlertDialog.Builder(this)
+            .setTitle("Delete item from invoice?")
+            .setMessage("$name\n\nThis item will be removed from the staged invoice and will not be received into inventory. The original scan and printed invoice total are kept.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                if (saving || receiving || header?.status != "STAGED" || hasUnsavedChanges()) return@setPositiveButton
+                saving = true
+                refreshButtonStates()
+                val progress = AlertDialog.Builder(this)
+                    .setMessage("Deleting item…")
+                    .setCancelable(false)
+                    .show()
+                lifecycleScope.launch {
+                    try {
+                        val api = ApiClient.buildAuthenticatedApi(session)
+                        val updatedReview = api.removeOrderItem(invoiceId, row.lineId, ScanItemRemoval(row.version))
+                        scanReview = updatedReview
+                        reviewLineIds = updatedReview.lines.filter { it.needsReview }.map { it.lineId }.toSet()
+                        scanReady = updatedReview.isEditable && updatedReview.readyForPricing
+                        lines.removeAll { it.lineId == row.lineId }
+                        originalLineSnapshots = originalLineSnapshots - row.lineId
+                        renderInvoicePage()
+                        updateActualTotal()
+                        showMessage("Item deleted from this invoice.", false)
+                        progress.setMessage("Refreshing invoice…")
+                        // Keep edits blocked until the refreshed lines and totals have arrived.
+                        load {
+                            saving = false
+                            refreshButtonStates()
+                            progress.dismiss()
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) { progress.dismiss(); throw e }
+                    catch (e: Exception) {
+                        saving = false
+                        progress.dismiss()
+                        refreshButtonStates()
+                        showMessage("Could not delete item: ${apiError(e)}", true)
+                    }
+                }
+            }.show()
     }
 
     private fun applyItemExpansion() {

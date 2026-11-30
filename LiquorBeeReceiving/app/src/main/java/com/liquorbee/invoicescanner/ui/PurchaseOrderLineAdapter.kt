@@ -73,7 +73,9 @@ class PurchaseOrderLineAdapter(
 
         b.buttonReviewScan.visibility = if(scanned && !readOnly) View.VISIBLE else View.GONE
         b.buttonReviewScan.setOnClickListener { onReview(line.lineId) }
-        b.buttonRemove.visibility = if (readOnly || scanned) View.GONE else View.VISIBLE
+        b.buttonRemove.visibility = if (readOnly) View.GONE else View.VISIBLE
+        b.buttonRemove.text = if (scanned) "Delete" else "Remove"
+        b.buttonRemove.contentDescription = "Remove from staged invoice: " + b.textItemName.text
         b.buttonRemove.setOnClickListener {
             val pos = holder.bindingAdapterPosition
             if (pos != RecyclerView.NO_POSITION) onRemoved(pos)

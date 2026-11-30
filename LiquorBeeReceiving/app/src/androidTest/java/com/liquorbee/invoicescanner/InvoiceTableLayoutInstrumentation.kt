@@ -26,6 +26,7 @@ class InvoiceTableLayoutInstrumentation : Instrumentation() {
             val activity=startActivitySync(Intent(targetContext,LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             lateinit var b: ActivityPurchaseOrderDetailBinding
             var corrected=0L
+            var removed=0L
             val lines=(1..20).map { n -> Gson().fromJson("""{"lineId":$n,"itemCode":"${53000+n}","itemName":"Sample beverage $n 12-pack","upcCode":"012345678901","itemCategory":"Beer","currentQty":12,"unitsPerCase":2,"shippedCases":1,"shippedUnits":2,"caseCost":32.0,"unitCost":16.0,"currentUnitPrice":19.99,"suggestedUnitPrice":21.99,"caseDiscount":0.0,"averageCost":15.0}""",PurchaseOrderLineDto::class.java) }
             runOnMainSync {
                 b=ActivityPurchaseOrderDetailBinding.inflate(activity.layoutInflater)
@@ -46,7 +47,7 @@ class InvoiceTableLayoutInstrumentation : Instrumentation() {
                 b.invoicePageControls.visibility=View.VISIBLE
                 b.textInvoicePage.text="1–20 of 65 items • Page 1 of 4"
                 b.recyclerLines.layoutManager=LinearLayoutManager(activity)
-                b.recyclerLines.adapter=PurchaseOrderLineAdapter(lines,false,{}, {},true,{ corrected=it })
+                b.recyclerLines.adapter=PurchaseOrderLineAdapter(lines,false,{}, { removed=lines[it].lineId },true,{ corrected=it })
             }
             awaitLayout(b.root)
             var headerY=0
@@ -58,6 +59,14 @@ class InvoiceTableLayoutInstrumentation : Instrumentation() {
                 val bound=ItemPurchaseOrderLineBinding.bind(row)
                 bound.textItemName.performClick()
                 check(corrected==1L) { "Name did not open the matching correction row" }
+                check(bound.buttonRemove.visibility==View.VISIBLE && bound.buttonRemove.text=="Delete") { "Scanned invoice needs a direct Delete action" }
+                check(bound.buttonRemove.top>=bound.buttonReviewScan.bottom) { "Delete must appear below Correct" }
+                bound.buttonRemove.performClick()
+                check(removed==1L && corrected==1L) { "Delete must target its invoice row without opening Correct" }
+                val locked=PurchaseOrderLineAdapter(lines,true,{}, {},true,{})
+                val lockedHolder=locked.onCreateViewHolder(b.recyclerLines,0)
+                locked.onBindViewHolder(lockedHolder,0)
+                check(lockedHolder.binding.buttonRemove.visibility==View.GONE) { "Received invoices must not offer Delete" }
                 bound.editCurrentUnitPrice.setText("22.49")
                 check(lines[0].currentUnitPrice==22.49) { "Price edit did not update original invoice row" }
                 check(bound.editQty.isEnabled && !bound.editUnitCost.isEnabled)
@@ -92,7 +101,10 @@ class InvoiceTableLayoutInstrumentation : Instrumentation() {
                 check((b.recyclerLines.layoutManager as LinearLayoutManager).findFirstVisibleItemPosition()>0) { "Rows did not scroll" }
             }
             screenshot("invoice-table-scrolled.png")
-            finish(Activity.RESULT_OK,Bundle().apply { putString("stream","Invoice table device checks passed: visible rows, sticky/aligned header, correction action and retained price edit.\n") })
+            runOnMainSync { b.invoiceTableScroll.fullScroll(View.FOCUS_RIGHT) }
+            awaitLayout(b.root)
+            screenshot("invoice-table-delete.png")
+            finish(Activity.RESULT_OK,Bundle().apply { putString("stream","Invoice table device checks passed: visible rows, sticky/aligned header, correction and delete actions, read-only protection and retained price edit.\n") })
         } catch(e:Throwable) {
             finish(Activity.RESULT_CANCELED,Bundle().apply { putString("stream",e.stackTraceToString()) })
         }
