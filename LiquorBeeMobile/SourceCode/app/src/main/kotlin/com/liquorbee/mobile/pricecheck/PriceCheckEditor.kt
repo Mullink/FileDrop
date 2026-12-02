@@ -95,6 +95,8 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     var validation by remember(item.revision) { mutableStateOf<String?>(null) }
     var showQuantityAdjustment by rememberSaveable(item.itemId, item.revision) { mutableStateOf(false) }
+    // Quantity, cost and vendor can't be edited here for a case (its stock is the bottle's) or an item with several stock records.
+    val stockLocked = item.hasMultipleStockRecords || item.isCase
     val scroll = rememberScrollState()
     val focus = LocalFocusManager.current
     val money = remember { NumberFormat.getCurrencyInstance(Locale.US) }
@@ -158,15 +160,16 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
             SectionCard("Quantity on Hand") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedIconButton(onClick = { focus.clearFocus(); showQuantityAdjustment = true },
-                        enabled = !state.saving && !item.hasMultipleStockRecords,
+                        enabled = !state.saving && !stockLocked,
                         modifier = Modifier.size(48.dp).semantics { contentDescription = "Add or subtract quantity" },
                         shape = RoundedCornerShape(6.dp)) {
                         Text("±", fontSize = 26.sp, fontWeight = FontWeight.Medium)
                     }
-                    EditField("Quantity on hand", draft.quantity, state.saving || item.hasMultipleStockRecords,
+                    EditField("Quantity on hand", draft.quantity, state.saving || stockLocked,
                         KeyboardType.Number, Modifier.weight(1f), showLabel = false) { draft = draft.copy(quantity = it) }
                 }
-                if (item.hasMultipleStockRecords) Text("This item has multiple vendor stock records. Update quantity, cost and vendor in POS.", color = LbMuted, fontSize = 12.sp)
+                if (item.isCase) Text("This is a case. It uses its bottle item's stock - change quantity, cost and vendor on the bottle item.", color = LbMuted, fontSize = 12.sp)
+                else if (stockLocked) Text("This item has multiple vendor stock records. Update quantity, cost and vendor in POS.", color = LbMuted, fontSize = 12.sp)
             }
             SectionCard("Category") {
                 PopupPicker("Category", draft.categoryId,
@@ -178,13 +181,13 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
                 PopupPicker("Vendor", draft.vendorId,
                     state.vendors.map { it.vendorId to it.vendorName },
                     if (draft.vendorId == item.vendorId) item.vendorName else "",
-                    state.saving || item.hasMultipleStockRecords) { draft = draft.copy(vendorId = it) }
+                    state.saving || stockLocked) { draft = draft.copy(vendorId = it) }
                 if (draft.vendorId.isBlank()) Text("No vendor is set for this item.", color = LbMuted, fontSize = 12.sp)
             }
             SectionCard("Pricing") {
                 FieldPair(
                     first = { modifier -> EditField("Cash price ($)", draft.price, state.saving, KeyboardType.Decimal, modifier) { draft = draft.withPricing(price = it) } },
-                    second = { modifier -> EditField("Unit cost ($)", draft.cost, state.saving || item.hasMultipleStockRecords, KeyboardType.Decimal, modifier) { draft = draft.withPricing(cost = it) } }
+                    second = { modifier -> EditField("Unit cost ($)", draft.cost, state.saving || stockLocked, KeyboardType.Decimal, modifier) { draft = draft.withPricing(cost = it) } }
                 )
                 FieldPair(
                     first = { modifier -> EditField("Markup (%)", draft.markup, state.saving, KeyboardType.Decimal, modifier) { draft = draft.withPercent(it, false) } },
@@ -241,7 +244,7 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
         }
         }
     }
-    if (showQuantityAdjustment && !state.saving && !item.hasMultipleStockRecords) {
+    if (showQuantityAdjustment && !state.saving && !stockLocked) {
         QuantityAdjustmentDialog(current = draft.quantity, onDismiss = { showQuantityAdjustment = false },
             onApply = { quantity ->
                 draft = draft.copy(quantity = quantity)

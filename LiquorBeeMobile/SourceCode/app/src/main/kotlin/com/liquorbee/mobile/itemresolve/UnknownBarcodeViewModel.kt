@@ -6,6 +6,7 @@ import com.liquorbee.mobile.carts.CatalogRepository
 import com.liquorbee.mobile.carts.upcMatches
 import com.liquorbee.mobile.core.network.ApiService
 import com.liquorbee.mobile.core.network.CreateItemForPORequest
+import com.liquorbee.mobile.core.network.CreatedItemDto
 import com.liquorbee.mobile.core.network.ItemCatalogSearchDto
 import com.liquorbee.mobile.core.network.ItemMetaDataDto
 import com.liquorbee.mobile.core.network.ItemResolveRequest
@@ -15,6 +16,7 @@ import com.liquorbee.mobile.core.network.UniversalStoreItemLink
 import com.liquorbee.mobile.core.network.UniversalUpcAction
 import com.liquorbee.mobile.core.network.UpdateItemMetaDataRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.decodeFromString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -52,7 +54,10 @@ data class IdentifiedProduct(
     val universalSku: String? = null,
     val universalHasBarcode: Boolean = false,
     /** Size as the source wrote it ("1750ML", "10/50ML") - keeps multi-packs that [size] (ml) can't express. */
-    val sizeLabel: String? = null
+    val sizeLabel: String? = null,
+    /** The raw records behind this match, for the full-details view. */
+    val stateItem: ItemCatalogSearchDto? = null,
+    val universal: UniversalProductDto? = null
 ) {
     /** Our own LB-12345 universal SKU, the store SKU for anything in the LiquorBee catalog (older long LB- codes aren't used). */
     val lbSku: String? get() = universalSku?.trim()?.uppercase()?.takeIf { Regex("^LB-[0-9]{5}$").matches(it) }
@@ -189,6 +194,8 @@ data class UnknownBarcodeState(
     val resolvedBarcode: String? = null
 )
 
+private val createdJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
 const val SOURCE_STATE_CATALOG = "LiquorBee catalog"
 const val SOURCE_UNIVERSAL = "LiquorBee catalog"
 const val SOURCE_ONLINE = "online lookup"
@@ -229,6 +236,10 @@ class UnknownBarcodeViewModel(
                 // already carry this UPC in the POS, so say so instead of offering a duplicate.
                 val existing = runCatching { catalogRepository.generalCatalog() }.getOrDefault(emptyList())
                     .let { com.liquorbee.mobile.carts.matchBarcode(it, barcode) { c -> c.upc }.firstOrNull() }
+                    // Case items aren't in that catalog but have their own barcodes - a case barcode is known too.
+                    ?: com.liquorbee.mobile.carts.matchBarcode(catalogRepository.caseBarcodes(), barcode) { c -> c.upc }.firstOrNull()
+                        ?.let { SubCustomerCatalogItemDto(itemId = it.itemId, itemCode = it.sku,
+                            itemName = "${it.name.ifBlank { it.sku }} (case of ${it.caseSize})", retailPrice = it.price, upc = it.upc) }
                 val (stateMatch, universal) = coroutineScope {
                     val a = async { lookupStateCatalog(barcode) }
                     val b = async { resolveUniversal(ItemResolveRequest(upc = barcode)) }
@@ -238,7 +249,8 @@ class UnknownBarcodeViewModel(
                     stateMatch != null -> IdentifiedProduct(
                         name = stateMatch.itemName.orEmpty(), source = SOURCE_STATE_CATALOG, sku = stateMatch.sku,
                         size = ItemMatching.size(stateMatch.itemName.orEmpty()), cost = stateMatch.cost, unitsPerCase = stateMatch.unitsPerCase,
-                        universalSku = universal.product?.universalSku, universalHasBarcode = universal.product?.hasBarcode(barcode) == true)
+                        universalSku = universal.product?.universalSku, universalHasBarcode = universal.product?.hasBarcode(barcode) == true,
+                        stateItem = stateMatch, universal = universal.product)
                     universal.product != null -> universal.product.toIdentified(SOURCE_UNIVERSAL, barcode)
                     else -> null
                 }
@@ -246,7 +258,7 @@ class UnknownBarcodeViewModel(
                 // universal product by name so a confirmed link/create can backfill its barcode.
                 if (identified != null && identified.universalSku == null && universal.available && stateMatch != null) {
                     val byName = resolveUniversal(ItemResolveRequest(name = cleanName(stateMatch.itemName, stateMatch.sku), unitsPerCase = stateMatch.unitsPerCase))
-                    byName.product?.let { identified = identified!!.copy(universalSku = it.universalSku, universalHasBarcode = it.hasBarcode(barcode)) }
+                    byName.product?.let { identified = identified!!.copy(universalSku = it.universalSku, universalHasBarcode = it.hasBarcode(barcode), universal = it) }
                 }
                 val candidates = if (existing != null) emptyList() else findCandidates(identified)
                 // Nothing knows this barcode: search the web right away instead of waiting for a tap. Keep the
@@ -300,7 +312,7 @@ class UnknownBarcodeViewModel(
 
     private fun UniversalProductDto.toIdentified(source: String, barcode: String) = IdentifiedProduct(
         name = name.orEmpty(), source = source, size = size?.let { ItemMatching.size(it) }, unitsPerCase = unitsPerCase,
-        universalSku = universalSku, universalHasBarcode = hasBarcode(barcode), sizeLabel = size)
+        universalSku = universalSku, universalHasBarcode = hasBarcode(barcode), sizeLabel = size, universal = this)
 
     // "PARROT BAY COCONUT 90 PROOF (1.75L) - 43258" -> drop the trailing state code for name matching.
     private fun cleanName(name: String?, code: String?): String {
@@ -467,6 +479,12 @@ class UnknownBarcodeViewModel(
                 // rejects a SKU another item already uses, and that message is shown as-is.
                 val saved = api.savePriceCheckEdit(current.copy(upc = barcode, name = newName ?: current.name, sku = newSku ?: current.sku))
                 if (!saved.isSuccessful) error(saved.failure("Could not save the UPC"))
+                // The saved item as the POS now has it - patched into the cached catalog below.
+                val updated = saved.body()?.let { v ->
+                    candidate.item.copy(itemId = v.itemId, itemCode = v.sku, itemName = v.name, upc = v.upc,
+                        retailPrice = v.price, cost = v.cost, qtyOnHand = v.quantity)
+                } ?: candidate.item.copy(itemId = chosen.itemId, upc = barcode, itemName = newName ?: candidate.item.itemName,
+                    itemCode = newSku ?: candidate.item.itemCode)
 
                 // Size / units per case live in the item metadata, not on the Quantic item. The
                 // endpoint needs both a non-empty size and units > 0, so fill whichever wasn't
@@ -484,7 +502,7 @@ class UnknownBarcodeViewModel(
                     }
                 }
                 if (note != null) _state.value = _state.value.copy(linkNote = note)
-                finish(barcode, "Linked to store item ${candidate.item.itemName ?: code} from a LiquorBee Mobile scan")
+                finish(barcode, "Linked to store item ${candidate.item.itemName ?: code} from a LiquorBee Mobile scan", catalogItem = updated)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _state.value = _state.value.copy(working = false, error = e.message ?: "Could not link this UPC.") }
         }
@@ -616,13 +634,22 @@ class UnknownBarcodeViewModel(
                     unitsPerCase = units!!, unitCost = f.cost.toDoubleOrNull() ?: 0.0,
                     price = price!!, msrp = price, qtyInHand = f.qtyInHand.toIntOrNull() ?: 0))
                 if (!response.isSuccessful) error(response.failure("Could not create the item"))
-                finish(f.upc.trim(), "New store item ${f.name.trim()} created from a LiquorBee Mobile scan", createdSku = f.sku.trim())
+                // The server returns the item as the POS stored it (an older server just says `true`).
+                // Only that item goes into the cached catalog - no full catalog reload.
+                val created = runCatching { response.body()?.string()?.let { createdJson.decodeFromString<CreatedItemDto>(it) } }.getOrNull()
+                val catalogItem = created?.itemId?.takeIf { it.isNotBlank() }?.let {
+                    SubCustomerCatalogItemDto(itemId = it, itemCode = created.sku ?: f.sku.trim(), itemName = created.name ?: f.name.trim(),
+                        upc = created.upc ?: f.upc.trim(), qtyOnHand = created.qtyInHand, cost = created.cost,
+                        retailPrice = created.price, subCustomerPrice = created.price)
+                }
+                finish(f.upc.trim(), "New store item ${f.name.trim()} created from a LiquorBee Mobile scan", createdSku = f.sku.trim(), catalogItem = catalogItem)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _state.value = _state.value.copy(working = false, error = e.message ?: "Could not create the item.") }
         }
     }
 
-    private suspend fun finish(barcode: String, note: String, createdSku: String? = null) {
+    /** [catalogItem] = the linked/created item as the server now has it; without one the whole catalog is reloaded. */
+    private suspend fun finish(barcode: String, note: String, createdSku: String? = null, catalogItem: SubCustomerCatalogItemDto? = null) {
         // A person just confirmed what this barcode is - backfill it onto the universal product.
         // Best effort: the store change already succeeded, so a failure here must not surface.
         val p = _state.value.identified
@@ -633,8 +660,10 @@ class UnknownBarcodeViewModel(
         if (createdSku != null && p?.universalSku != null) {
             runCatching { api.linkUniversalStoreItem(p.universalSku, UniversalStoreItemLink(upc = barcode, sku = createdSku, note = note.take(1000))) }
         }
-        // Pull the fresh catalog so the caller's re-lookup finds the linked/created item.
-        runCatching { catalogRepository.generalCatalog(forceRefresh = true) }
+        // The caller's re-lookup must find the linked/created item: patch just that item into the cached
+        // catalog when the server told us what it is, else pull the fresh catalog (slow - 10k-30k rows).
+        if (catalogItem != null) catalogRepository.upsertGeneralItem(catalogItem)
+        else runCatching { catalogRepository.generalCatalog(forceRefresh = true) }
         _state.value = _state.value.copy(working = false, creating = false, resolvedBarcode = barcode)
     }
 

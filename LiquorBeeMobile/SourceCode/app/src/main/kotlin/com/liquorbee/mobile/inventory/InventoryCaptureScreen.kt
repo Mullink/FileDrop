@@ -191,6 +191,9 @@ private fun CapturedItemCard(item: InventorySessionItemNameDto, uiState: Invento
         Column(modifier = Modifier.padding(16.dp)) {
             Text(item.itemName.orEmpty(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             Text("Current Qty: ${item.currentQty}", color = Color.Gray)
+            item.caseSize?.takeIf { it > 1 }?.let {
+                Text("Case barcode scanned · counting $it bottles per case", color = MaterialTheme.colorScheme.primary)
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {

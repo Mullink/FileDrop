@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Link
@@ -270,13 +271,22 @@ private fun Options(state: UnknownBarcodeState, viewModel: UnknownBarcodeViewMod
 
     val match = state.identified
     if (match != null) {
-        Card {
-            Text("FOUND IN ${match.source.uppercase()}", color = LbGood, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        var showDetails by remember(match) { mutableStateOf(false) }
+        Card(Modifier.clickable { showDetails = true }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("FOUND IN ${match.source.uppercase()}", color = LbGood, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("Details", color = LbActive, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = LbActive, modifier = Modifier.size(18.dp))
+            }
             Text(match.name, color = LbText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             val details = listOfNotNull(match.sku?.let { "Code $it" },
                 match.size?.takeIf { ItemMatching.size(match.name) == null }?.let { formatSize(it) },
                 match.cost?.let { "Cost ${currency.format(it)}" }, match.unitsPerCase?.let { "$it / case" })
             if (details.isNotEmpty()) Text(details.joinToString("  ·  "), color = LbMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+        if (showDetails) {
+            IdentifiedDetailsDialog(match, state.barcode, canCreate = state.alreadyInPos == null && !state.working,
+                onCreate = { showDetails = false; viewModel.openCreate() }, onDismiss = { showDetails = false })
         }
     } else if (state.alreadyInPos == null) {
         Card {
@@ -471,9 +481,76 @@ private fun Field(label: String, value: String, modifier: Modifier = Modifier.fi
         keyboardOptions = KeyboardOptions(keyboardType = keyboard), modifier = modifier)
 }
 
+/**
+ * Everything known about the matched product: the state price book entry (code, cost, units per case)
+ * and the LiquorBee universal product (LB SKU, size, pack, every barcode on file).
+ */
 @Composable
-private fun Card(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Color.White, Shape8).border(1.dp, LbBorder, Shape8).padding(14.dp)) { content() }
+private fun IdentifiedDetailsDialog(match: IdentifiedProduct, scanned: String, canCreate: Boolean, onCreate: () -> Unit, onDismiss: () -> Unit) {
+    val u = match.universal
+    val st = match.stateItem
+    val units = match.unitsPerCase ?: u?.unitsPerCase ?: st?.unitsPerCase
+    val cost = match.cost ?: st?.cost
+    val size = u?.size?.takeIf { it.isNotBlank() } ?: match.sizeLabel ?: match.size?.let { formatSize(it) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        title = {
+            Column {
+                Text("FOUND IN ${match.source.uppercase()}", color = LbGood, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(match.name, color = LbText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DetailRow("Scanned") { DetailValue(scanned) }
+                match.lbSku?.let { sku -> DetailRow("LB SKU") { DetailValue(sku) } }
+                    ?: u?.universalSku?.takeIf { it.isNotBlank() }?.let { sku -> DetailRow("LB SKU") { DetailValue(sku) } }
+                (st?.sku ?: match.sku)?.takeIf { it.isNotBlank() }?.let { code -> DetailRow("State code") { DetailValue(code) } }
+                size?.let { DetailRow("Size") { DetailValue(it) } }
+                units?.let { DetailRow("Units / case") { DetailValue(it.toString()) } }
+                u?.retailPackCount?.takeIf { it > 1 }?.let { DetailRow("Pack") { DetailValue("$it-pack") } }
+                cost?.let { c ->
+                    DetailRow("Unit cost") { DetailValue(currency.format(c)) }
+                    if (units != null && units > 1) DetailRow("Case cost") { DetailValue(currency.format(c * units)) }
+                }
+                if (st != null && !st.itemName.isNullOrBlank() && st.itemName != match.name) {
+                    DetailRow("State name") { DetailValue(st.itemName) }
+                }
+                val barcodes = (u?.barcodes.orEmpty() + listOfNotNull(st?.barcode)).filter { it.isNotBlank() }
+                    .distinctBy { it.trimStart('0') }
+                if (barcodes.isNotEmpty()) {
+                    HorizontalDivider(color = LbDivider)
+                    Text("Barcodes on file", color = LbMuted, fontSize = 12.sp)
+                    barcodes.forEach { code ->
+                        val isScanned = com.liquorbee.mobile.carts.upcMatches(code, scanned)
+                        Text(if (isScanned) "$code  (scanned)" else code, color = if (isScanned) LbGood else LbText,
+                            fontSize = 13.sp, fontWeight = if (isScanned) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+                if (u != null && !match.universalHasBarcode) {
+                    Text("The scanned barcode will be added to this product once you link or create the item.",
+                        color = LbMuted, fontSize = 12.sp)
+                }
+                if (u?.needsReview == true) {
+                    Text("This product is still waiting for review in the LiquorBee catalog.", color = Color(0xFFB45309), fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            if (canCreate) {
+                Button(onClick = onCreate, shape = Shape6, colors = ButtonDefaults.buttonColors(containerColor = LiquorBeeNavy)) { Text("Create Item") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Close", color = LbText) }
+            }
+        },
+        dismissButton = { if (canCreate) TextButton(onClick = onDismiss) { Text("Close", color = LbText) } }
+    )
+}
+
+@Composable
+private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(modifier.fillMaxWidth().background(Color.White, Shape8).border(1.dp, LbBorder, Shape8).padding(14.dp)) { content() }
 }
 
 @Composable

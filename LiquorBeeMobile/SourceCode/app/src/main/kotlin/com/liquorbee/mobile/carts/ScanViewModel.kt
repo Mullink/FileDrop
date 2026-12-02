@@ -16,6 +16,9 @@ import kotlinx.coroutines.withContext
 
 data class ScanMessage(val text: String, val isError: Boolean)
 
+/** A case barcode was scanned: the bottle item is selected and each Wholesale/Restock tap adds [size] bottles. */
+data class CaseScan(val name: String, val upc: String, val size: Int)
+
 /**
  * POS UPCs are stored inconsistently (e.g. "0096749800858" with an extra leading zero, or
  * 12-digit UPC-A, sometimes without the check digit), while scanners send UPC-A/EAN as read.
@@ -104,6 +107,10 @@ data class ScanUiState(
     val lbCanCheckout: Boolean = true,
     /** The barcode just linked to the selected item through the unknown-barcode flow. */
     val linkedBarcode: String? = null,
+    /** Set while the selected item came from a case barcode scan. */
+    val caseScan: CaseScan? = null,
+    /** A case scan whose SKU matched several bottle items - kept until one is picked from results. */
+    val pendingCase: CaseScan? = null,
     val focusRequestToken: Int = 0
 )
 
@@ -134,6 +141,7 @@ class ScanViewModel(
     val insights = insightsRepository.state
 
     private var catalog: List<SubCustomerCatalogItemDto> = emptyList()
+    private var cases: List<com.liquorbee.mobile.core.network.CaseBarcodeDto> = emptyList()
     private var searchJob: Job? = null
     // A scan that arrived while the catalog was still loading - searched as soon as it's ready,
     // so the first scan is never lost.
@@ -157,6 +165,7 @@ class ScanViewModel(
         viewModelScope.launch {
             try {
                 catalog = catalogRepository.generalCatalog(forceRefresh)
+                cases = catalogRepository.caseBarcodes()
                 _uiState.value = _uiState.value.copy(catalogLoading = false, focusRequestToken = _uiState.value.focusRequestToken + 1)
                 val waiting = _uiState.value.query.trim()
                 if (waiting.isNotEmpty()) {
@@ -178,7 +187,7 @@ class ScanViewModel(
     // (long enough to be a real barcode) selects the item; anything else lists matches to tap.
     fun onQueryChanged(value: String) {
         searchJob?.cancel()
-        _uiState.value = _uiState.value.copy(query = value, searching = value.isNotBlank(), noResults = false,
+        _uiState.value = _uiState.value.copy(query = value, searching = value.isNotBlank(), noResults = false, pendingCase = null,
             results = if (value.isBlank()) emptyList() else _uiState.value.results)
         if (value.isBlank()) return
         if (_uiState.value.catalogLoading) return // searched once the catalog arrives
@@ -221,6 +230,24 @@ class ScanViewModel(
             }
             exact to contains
         }
+        // Not a bottle barcode: a case's? Select its bottle item (same SKU) and add a case's worth per tap.
+        if (exact.isEmpty() && ItemMatching.looksLikeBarcode(q) && (fromEnter || q.length >= 6)) {
+            if (cases.isEmpty()) cases = catalogRepository.caseBarcodes()
+            val case = matchBarcode(cases, q) { it.upc }.firstOrNull()
+            if (case != null) {
+                val bottles = catalog.filter { it.itemCode?.trim().equals(case.sku, ignoreCase = true) }
+                val scan = CaseScan(case.name.ifBlank { case.sku }, case.upc, case.caseSize)
+                when {
+                    bottles.size == 1 -> select(bottles.first(), scan)
+                    bottles.size > 1 -> _uiState.value = _uiState.value.copy(searching = false, results = bottles,
+                        noResults = false, pendingCase = scan,
+                        message = ScanMessage("Case of ${case.caseSize} · pick the bottle item", false))
+                    else -> _uiState.value = _uiState.value.copy(query = "", searching = false, results = emptyList(), noResults = false,
+                        message = ScanMessage("${scan.name} is a case of ${case.caseSize}, but its bottle item (SKU ${case.sku}) isn't in your item list.", true))
+                }
+                return
+            }
+        }
         if (exact.size == 1) {
             select(exact.first())
         } else if (offerUnknown && exact.isEmpty() && matches.isEmpty() && ItemMatching.looksLikeBarcode(q) && (fromEnter || q.length in BARCODE_LENGTHS)) {
@@ -261,9 +288,16 @@ class ScanViewModel(
     }
 
     fun select(item: SubCustomerCatalogItemDto) {
+        // Picking from the list a case scan offered keeps that case.
+        val pending = _uiState.value.pendingCase?.takeIf { _uiState.value.results.any { it === item } }
+        select(item, pending)
+    }
+
+    private fun select(item: SubCustomerCatalogItemDto, case: CaseScan?) {
         searchJob?.cancel()
         _uiState.value = _uiState.value.copy(selected = item, query = "", searching = false,
             results = emptyList(), noResults = false, message = null, linkedBarcode = null,
+            caseScan = case, pendingCase = null,
             focusRequestToken = _uiState.value.focusRequestToken + 1)
     }
 
@@ -274,7 +308,7 @@ class ScanViewModel(
     }
 
     fun clearSelection() {
-        _uiState.value = _uiState.value.copy(selected = null, message = null, linkedBarcode = null,
+        _uiState.value = _uiState.value.copy(selected = null, message = null, linkedBarcode = null, caseScan = null,
             focusRequestToken = _uiState.value.focusRequestToken + 1)
     }
 
@@ -286,7 +320,7 @@ class ScanViewModel(
 
     fun addToWholesale() {
         val snapshot = cartStore.state.value
-        setWholesaleQty(snapshot.wholesaleQty(snapshot.currentAccount.key, _uiState.value.selected?.itemCode) + 1, announce = true)
+        setWholesaleQty(snapshot.wholesaleQty(snapshot.currentAccount.key, _uiState.value.selected?.itemCode) + tapQty(), announce = true)
     }
 
     fun setWholesaleQty(qty: Int, announce: Boolean = false) {
@@ -326,7 +360,10 @@ class ScanViewModel(
         if (announce) done("✓ $target ${if (target == 1) "case" else "cases"} on ${if (_uiState.value.lbCanCheckout) "LB Cart" else "LB List"}", false)
     }
 
-    fun addToRestock() = setRestockQty(restockRepository.state.value.qtyFor(_uiState.value.selected?.itemCode) + 1, announce = true)
+    fun addToRestock() = setRestockQty(restockRepository.state.value.qtyFor(_uiState.value.selected?.itemCode) + tapQty(), announce = true)
+
+    /** Bottles one Wholesale/Restock tap adds: a case's worth after a case barcode scan. */
+    private fun tapQty() = _uiState.value.caseScan?.size ?: 1
 
     fun setRestockQty(qty: Int, announce: Boolean = false) {
         val item = _uiState.value.selected ?: return

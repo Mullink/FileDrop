@@ -63,6 +63,10 @@ interface ApiService {
 
     // Can return 0 (not found), 1 (exact match), or many (ambiguous UPC shared by multiple items)
     // results - see PriceCheckScreen's handling of all three cases.
+    // Active case items' barcodes; a case scan adds a case's worth of its bottle item.
+    @GET("Products/GetCaseBarcodes")
+    suspend fun getCaseBarcodes(): Response<List<CaseBarcodeDto>>
+
     @GET("Products/LookupPriceCheckItemByUpc")
     suspend fun lookupPriceCheckItemByUpc(@Query("upc") upc: String): Response<List<PriceCheckItemDto>>
 

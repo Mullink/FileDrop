@@ -1,6 +1,7 @@
 package com.liquorbee.mobile.carts
 
 import com.liquorbee.mobile.core.network.ApiService
+import com.liquorbee.mobile.core.network.CaseBarcodeDto
 import com.liquorbee.mobile.core.network.SubCustomerCatalogItemDto
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,7 +34,34 @@ class CatalogRepository(private val api: ApiService) {
         if (!response.isSuccessful) error("Couldn't load your items. Check your connection and try again.")
         val items = response.body().orEmpty().filter { !it.itemCode.isNullOrBlank() }
         general = items
+        if (forceRefresh) cases = null
         items
+    }
+
+    private var cases: List<CaseBarcodeDto>? = null
+
+    /**
+     * Case items' barcodes. The catalog only has bottles; a case has its own barcode and shares its
+     * bottle's SKU, so scanners use this to turn a case scan into its bottle item. Best effort: empty
+     * if it can't load (e.g. an older server), and not cached then, so the next scan tries again.
+     */
+    suspend fun caseBarcodes(): List<CaseBarcodeDto> {
+        cases?.let { return it }
+        val rows = runCatching { api.getCaseBarcodes().takeIf { it.isSuccessful }?.body() }.getOrNull()
+            ?: return emptyList()
+        return rows.filter { it.sku.isNotBlank() && it.upc.isNotBlank() && it.caseSize > 1 }.also { cases = it }
+    }
+
+    /**
+     * Put one item the phone just created or changed into the cached General Customer catalog (matched
+     * by ItemId), instead of re-downloading the whole 10k-30k row catalog. If the catalog isn't cached
+     * yet there's nothing to patch - the next load reads it from the server anyway.
+     */
+    suspend fun upsertGeneralItem(item: SubCustomerCatalogItemDto) = mutex.withLock {
+        val current = general ?: return@withLock
+        val id = item.itemId?.takeIf { it.isNotBlank() }
+        val index = if (id == null) -1 else current.indexOfFirst { it.itemId == id }
+        general = if (index >= 0) current.toMutableList().also { it[index] = item } else current + item
     }
 
     /** Linked (status "Linked") wholesale accounts, for the long-press account picker. */
@@ -125,6 +153,7 @@ class CatalogRepository(private val api: ApiService) {
 
     fun clear() {
         metadata = null
+        cases = null
         synchronized(reserve) { reserve.clear() }
         market = null
         customerId = null

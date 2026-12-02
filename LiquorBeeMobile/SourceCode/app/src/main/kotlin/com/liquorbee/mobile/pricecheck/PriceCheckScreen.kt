@@ -265,6 +265,9 @@ private fun PriceResultCard(item: PriceCheckItemDto) {
                 item.itemCode?.takeIf { it.isNotBlank() }?.let { "SKU: $it" },
                 item.barcode?.takeIf { it.isNotBlank() }?.let { "UPC: $it" }
             )
+            item.caseSize?.takeIf { it > 1 }?.let {
+                Text("Case of $it", color = LbActive, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            }
             if (codes.isNotEmpty()) {
                 Text(codes.joinToString("    "), color = LbMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
             }

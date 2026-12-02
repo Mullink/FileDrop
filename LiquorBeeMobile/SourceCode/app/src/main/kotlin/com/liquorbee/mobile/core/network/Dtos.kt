@@ -147,7 +147,9 @@ data class InventorySessionItemNameDto(
     val itemName: String? = null,
     val currentQty: Int = 0,
     val itemCode: String? = null,
-    val barcode: String? = null
+    val barcode: String? = null,
+    /** Set when a case barcode was scanned: this is the case's bottle item, counted in bottles. */
+    val caseSize: Int? = null
 )
 
 @Serializable
@@ -241,7 +243,9 @@ data class PriceCheckItemDto(
     val categoryName: String? = null,
     val superCategoryName: String? = null,
     val discountEligible: Boolean? = null,
-    val pricingByCardPrice: Boolean? = null
+    val pricingByCardPrice: Boolean? = null,
+    /** Bottles per case when this is a case item; null for a bottle. */
+    val caseSize: Int? = null
 )
 
 @Serializable
@@ -264,7 +268,9 @@ data class PriceCheckEditDto(
     val discountEligible: Boolean? = null,
     val categoryName: String = "",
     val vendorName: String = "",
-    val hasMultipleStockRecords: Boolean = false
+    val hasMultipleStockRecords: Boolean = false,
+    /** A case item: its quantity, cost and vendor belong to the bottle item and can't be edited here. */
+    val isCase: Boolean = false
 )
 
 @Serializable
@@ -290,6 +296,17 @@ data class SubCustomerCatalogItemDto(
 )
 
 /** Units ordered from the distributor that haven't shipped yet (Restock/GetQtyOnReserve). */
+/** A case item's own barcode and the SKU it shares with its bottle item (Products/GetCaseBarcodes). */
+@Serializable
+data class CaseBarcodeDto(
+    val itemId: String = "",
+    val sku: String = "",
+    val name: String = "",
+    val upc: String = "",
+    val caseSize: Int = 0,
+    val price: Double = 0.0
+)
+
 @Serializable
 data class QtyOnReserveDto(val itemCode: String? = null, val qtyOnReserve: Int = 0)
 
@@ -387,6 +404,22 @@ data class CreateItemForPORequest(
     val qtyInHand: Int
 )
 
+/**
+ * Products/CreateItemForManualPO's response: the item as the POS stored it. [itemId] is null from an
+ * older server (it returned a bare `true`) or when the server fell back to a full inventory resync.
+ */
+@Serializable
+data class CreatedItemDto(
+    val success: Boolean = true,
+    val itemId: String? = null,
+    val name: String? = null,
+    val sku: String? = null,
+    val upc: String? = null,
+    val price: Double = 0.0,
+    val cost: Double = 0.0,
+    val qtyInHand: Int = 0
+)
+
 // Products/GetCreateItemDefaults - every field may be null (no price book match / no markup set up).
 @Serializable
 data class CreateItemDefaultsDto(
@@ -437,6 +470,8 @@ data class UniversalProductDto(
     val name: String? = null,
     val size: String? = null,
     val unitsPerCase: Int? = null,
+    val retailPackCount: Int? = null,
+    val needsReview: Boolean = false,
     val barcodes: List<String> = emptyList()
 )
 

@@ -191,7 +191,7 @@ fun ScanScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         ItemCard(selected, onClose = viewModel::clearSelection, reorder = reorder, insights = insights,
-                            linkedBarcode = uiState.linkedBarcode, onReorderSettings = { reorderSettingsOpen = true },
+                            linkedBarcode = uiState.linkedBarcode, caseScan = uiState.caseScan, onReorderSettings = { reorderSettingsOpen = true },
                             onUseSuggestedPrice = { price ->
                                 onEditItem(selected.itemId?.takeIf { it.isNotBlank() },
                                     selected.upc?.takeIf { it.isNotBlank() } ?: selected.itemCode.orEmpty(), price)
@@ -309,6 +309,7 @@ private fun ItemCard(
     reorder: ReorderState,
     insights: ItemInsightsState,
     linkedBarcode: String?,
+    caseScan: CaseScan?,
     onReorderSettings: () -> Unit,
     onUseSuggestedPrice: (Double) -> Unit
 ) {
@@ -342,6 +343,8 @@ private fun ItemCard(
                 first = false
                 StatusLine(label, text, color, detail, onClick)
             }
+            if (caseScan != null) line("Case", "Case of ${caseScan.size} scanned · Wholesale and Restock add ${caseScan.size} bottles per tap",
+                LbActive, "${caseScan.name} · UPC ${caseScan.upc}")
             if (linkedBarcode != null) line("Link", "\u2713 Barcode $linkedBarcode linked to this item", LbGood)
             reorderStatus(item.itemCode, reorder)?.let { (text, color) -> line("Reorder", text, color, onClick = onReorderSettings) }
             marginStatus(item, insights)?.let { (text, color, detail) ->

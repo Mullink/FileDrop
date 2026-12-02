@@ -524,7 +524,11 @@ class InventoryViewModel(
             .orEmpty()
 
         if (matches.isNotEmpty()) {
-            _uiState.value = _uiState.value.copy(captureLookupLoading = false, capturedItem = matches.first(), captureNotFound = false)
+            val item = matches.first()
+            // A case barcode counts a case's worth of bottles.
+            _uiState.value = _uiState.value.copy(captureLookupLoading = false, capturedItem = item, captureNotFound = false,
+                captureQtyText = item.caseSize?.takeIf { it > 1 }?.toString()
+                    ?: if (_uiState.value.capturedItem?.caseSize != null) "1" else _uiState.value.captureQtyText)
         } else {
             _uiState.value = _uiState.value.copy(captureLookupLoading = false, capturedItem = null, captureNotFound = true)
             openCreateNewItemDialog(prefillUpc = barcode)
