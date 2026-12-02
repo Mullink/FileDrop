@@ -7,6 +7,24 @@ import retrofit2.Response
 import retrofit2.HttpException
 
 class ScanOrderReviewTest {
+    @Test fun caseSelectionPreservesDistinctItemIdAndReviewedQuantities() {
+        val gson=Gson()
+        val found=gson.fromJson("""[
+            {"itemId":"bottle-id","name":"Product","sku":"SHARED","upc":"12345678"},
+            {"itemId":"case-id","name":"Product - Case (12)","sku":"SHARED","upc":"12345678"}
+        ]""",Array<QuanticInventorySearchResultDto>::class.java)
+        assertEquals(2,found.size)
+        val chosen=found.single { it.itemId=="case-id" }
+        assertTrue(chosen.name!!.contains("Case (12)"))
+        val units=ScanUnitCorrection(2,1,java.math.BigDecimal("20"),java.math.BigDecimal.ZERO,java.math.BigDecimal("40"))
+        val saved=gson.toJsonTree(ScanCorrectionSave(53030,"saved-version",units,chosen.itemId)).asJsonObject
+        assertEquals("case-id",saved["selectedItemId"].asString)
+        assertEquals(2,saved["unitEdit"].asJsonObject["totalUnitsReceived"].asInt)
+        assertEquals(1,saved["unitEdit"].asJsonObject["unitsPerCase"].asInt)
+        val search=HennyAdminApi::class.java.methods.single { it.name=="searchOrderItems" }
+        assertEquals("InvoiceOcrScan/SearchOrderItems/{invoiceId}",search.getAnnotation(retrofit2.http.GET::class.java)!!.value)
+    }
+
     @Test fun removalUsesTheVersionedReviewContract() {
         assertEquals("{\"version\":\"saved-version\"}",Gson().toJson(ScanItemRemoval("saved-version")))
         val method=HennyAdminApi::class.java.methods.single { it.name=="removeOrderItem" }

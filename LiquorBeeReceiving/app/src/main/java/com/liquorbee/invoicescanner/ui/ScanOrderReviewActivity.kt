@@ -311,6 +311,7 @@ class ScanOrderReviewActivity : AppCompatActivity() {
     }
     private fun searchItem(onSelected:(QuanticInventorySearchResultDto)->Unit) {
         val box=column(); val input=EditText(this).apply { hint="Name, SKU or barcode"; setSingleLine() }; box.addView(input)
+        box.addView(label("Search individual or case items. Case items show their pack size as Case (12), for example. Choose the package that matches the invoice."))
         val status=label("Enter at least 2 characters"); box.addView(status)
         val results=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }; val scroll=ScrollView(this).apply { addView(results) }; box.addView(scroll,ViewGroup.LayoutParams(-1,dp(280)))
         val dialog=AlertDialog.Builder(this).setTitle("Match invoice item").setView(box).setNegativeButton("Cancel",null).create()
@@ -322,7 +323,7 @@ class ScanOrderReviewActivity : AppCompatActivity() {
                 delay(300); status.text="Searching…"
                 try {
                     val found=api.searchOrderItems(invoiceId,term)
-                    status.text=if(found.isEmpty()) "No matches. Try a name, SKU or barcode." else "Select the matching product"
+                    status.text=if(found.isEmpty()) "No matches. Try a name, SKU or barcode." else "Select the matching product and package"
                     found.take(30).forEach { item -> action("${item.name}\nSKU ${item.sku.orEmpty()} • UPC ${item.upc.orEmpty()}",results) {
                         dialog.dismiss();onSelected(item)
                     } }
