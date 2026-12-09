@@ -80,7 +80,12 @@ data class LinkOptions(
     val newSize: String? = null,
     val applySize: Boolean = false,
     val newUnitsPerCase: Int? = null,
-    val applyUnits: Boolean = false
+    val applyUnits: Boolean = false,
+    /**
+     * The item already has a real UPC: add the scanned barcode as an additional one (the default; both
+     * then scan as the item) instead of replacing its UPC.
+     */
+    val asExtra: Boolean = true
 ) {
     val hasUpdates: Boolean get() = newName != null || newSku != null || newSize != null || newUnitsPerCase != null
 
@@ -183,6 +188,10 @@ data class UnknownBarcodeState(
     val onlineLookupTried: Boolean = false,
     val manualQuery: String = "",
     val manualResults: List<LinkCandidate> = emptyList(),
+    /** A typed search is running. */
+    val manualSearching: Boolean = false,
+    /** The query the last finished search ran for - "No items match" shows when it found nothing. */
+    val manualSearched: String? = null,
     val creating: Boolean = false,
     val form: CreateItemForm = CreateItemForm(),
     val linkOptions: LinkOptions? = null,
@@ -191,7 +200,9 @@ data class UnknownBarcodeState(
     /** Partial-success message from the last link (e.g. size couldn't be saved). */
     val linkNote: String? = null,
     /** Set once the barcode was linked or a new item created - the caller re-runs its lookup. */
-    val resolvedBarcode: String? = null
+    val resolvedBarcode: String? = null,
+    /** The linked/created item's ItemId when the server returned it, so the caller can open it directly. */
+    val resolvedItemId: String? = null
 )
 
 private val createdJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; coerceInputValues = true }
@@ -235,7 +246,7 @@ class UnknownBarcodeViewModel(
                 // Price Check reads a different item table than the order catalog - the item may
                 // already carry this UPC in the POS, so say so instead of offering a duplicate.
                 val existing = runCatching { catalogRepository.generalCatalog() }.getOrDefault(emptyList())
-                    .let { com.liquorbee.mobile.carts.matchBarcode(it, barcode) { c -> c.upc }.firstOrNull() }
+                    .let { com.liquorbee.mobile.carts.matchCatalogBarcode(it, barcode).firstOrNull() }
                     // Case items aren't in that catalog but have their own barcodes - a case barcode is known too.
                     ?: com.liquorbee.mobile.carts.matchBarcode(catalogRepository.caseBarcodes(), barcode) { c -> c.upc }.firstOrNull()
                         ?.let { SubCustomerCatalogItemDto(itemId = it.itemId, itemCode = it.sku,
@@ -396,13 +407,19 @@ class UnknownBarcodeViewModel(
 
     fun onManualQuery(value: String) {
         manualJob?.cancel()
-        _state.value = _state.value.copy(manualQuery = value, manualResults = if (value.isBlank()) emptyList() else _state.value.manualResults)
-        if (value.trim().length < 2) return
+        val searching = value.trim().length >= 2
+        _state.value = _state.value.copy(manualQuery = value, manualSearching = searching, manualSearched = null,
+            manualResults = if (value.isBlank()) emptyList() else _state.value.manualResults)
+        if (!searching) return
         manualJob = viewModelScope.launch {
             delay(250)
-            val catalog = catalogRepository.generalCatalog()
-            val meta = catalogRepository.itemMetadata()
             val q = value.trim()
+            val catalog = try { catalogRepository.generalCatalog() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                _state.value = _state.value.copy(manualSearching = false, manualResults = emptyList(), manualSearched = null,
+                    error = e.message ?: "Couldn't load your items. Check your connection and try again.")
+                return@launch
+            }
+            val meta = catalogRepository.itemMetadata()
             val results = withContext(Dispatchers.Default) {
                 catalog.asSequence()
                     .filter { it.itemName?.contains(q, true) == true || it.itemCode?.contains(q, true) == true }
@@ -410,7 +427,7 @@ class UnknownBarcodeViewModel(
                     .distinctBy { it.itemCode to it.upc }
                     .take(30).map { LinkCandidate(it, "Search result", meta.find(it)) }.toList()
             }
-            _state.value = _state.value.copy(manualResults = results)
+            _state.value = _state.value.copy(manualResults = results, manualSearching = false, manualSearched = q)
         }
     }
 
@@ -462,6 +479,7 @@ class UnknownBarcodeViewModel(
         val newSku = options.newSku?.takeIf { applyUpdates && options.applySku }
         val newSize = options.newSize?.takeIf { applyUpdates && options.applySize }
         val newUnits = options.newUnitsPerCase?.takeIf { applyUpdates && options.applyUnits }
+        val asExtra = options.asExtra && candidate.hasRealUpc
         _state.value = _state.value.copy(working = true, error = null)
         viewModelScope.launch {
             try {
@@ -476,15 +494,22 @@ class UnknownBarcodeViewModel(
                 val current = edit.body()
                 if (!edit.isSuccessful || current == null) error(edit.failure("Could not load this item"))
                 // One Quantic save for the barcode and (optionally) the name and SKU. The server
-                // rejects a SKU another item already uses, and that message is shown as-is.
-                val saved = api.savePriceCheckEdit(current.copy(upc = barcode, name = newName ?: current.name, sku = newSku ?: current.sku))
+                // rejects a SKU or barcode another item already uses, and that message is shown as-is.
+                val extras = current.additionalUpcs
+                if (asExtra && extras == null)
+                    error("Your server can't add a second barcode to an item yet. Choose \"Replace its UPC\" instead.")
+                val request = if (asExtra && com.liquorbee.mobile.pricecheck.isRealBarcode(current.upc))
+                    current.copy(additionalUpcs = (extras.orEmpty() + barcode).distinctBy { it.uppercase() })
+                else current.copy(upc = barcode, additionalUpcs = extras?.filterNot { it.equals(barcode, ignoreCase = true) })
+                val saved = api.savePriceCheckEdit(request.copy(name = newName ?: current.name, sku = newSku ?: current.sku))
                 if (!saved.isSuccessful) error(saved.failure("Could not save the UPC"))
                 // The saved item as the POS now has it - patched into the cached catalog below.
                 val updated = saved.body()?.let { v ->
                     candidate.item.copy(itemId = v.itemId, itemCode = v.sku, itemName = v.name, upc = v.upc,
-                        retailPrice = v.price, cost = v.cost, qtyOnHand = v.quantity)
-                } ?: candidate.item.copy(itemId = chosen.itemId, upc = barcode, itemName = newName ?: candidate.item.itemName,
-                    itemCode = newSku ?: candidate.item.itemCode)
+                        retailPrice = v.price, cost = v.cost, qtyOnHand = v.quantity, additionalUpcs = v.additionalUpcs.orEmpty())
+                } ?: candidate.item.copy(itemId = chosen.itemId, itemName = newName ?: candidate.item.itemName,
+                    itemCode = newSku ?: candidate.item.itemCode, upc = if (asExtra) candidate.item.upc else barcode,
+                    additionalUpcs = if (asExtra) candidate.item.additionalUpcs + barcode else candidate.item.additionalUpcs)
 
                 // Size / units per case live in the item metadata, not on the Quantic item. The
                 // endpoint needs both a non-empty size and units > 0, so fill whichever wasn't
@@ -664,7 +689,8 @@ class UnknownBarcodeViewModel(
         // catalog when the server told us what it is, else pull the fresh catalog (slow - 10k-30k rows).
         if (catalogItem != null) catalogRepository.upsertGeneralItem(catalogItem)
         else runCatching { catalogRepository.generalCatalog(forceRefresh = true) }
-        _state.value = _state.value.copy(working = false, creating = false, resolvedBarcode = barcode)
+        _state.value = _state.value.copy(working = false, creating = false, resolvedBarcode = barcode,
+            resolvedItemId = catalogItem?.itemId?.takeIf { it.isNotBlank() })
     }
 
     fun reset() {

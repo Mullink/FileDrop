@@ -36,6 +36,10 @@ object NetworkModule {
         }
         val client = OkHttpClient.Builder()
             .addInterceptor(AuthInterceptor(tokenStore, onUnauthorized))
+            .addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder()
+                    .header("X-Lark-Environment", com.liquorbee.mobile.BuildConfig.LARK_ENVIRONMENT).build())
+            }
             .addInterceptor(logging)
             .addInterceptor { chain ->
                 val response = chain.proceed(chain.request())

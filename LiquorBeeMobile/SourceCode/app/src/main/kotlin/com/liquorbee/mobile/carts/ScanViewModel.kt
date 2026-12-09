@@ -88,6 +88,13 @@ internal fun <T> matchBarcode(items: List<T>, code: String, upc: (T) -> String?)
     return items.filter { shortCodeMatches(upc(it), code) }
 }
 
+/**
+ * Catalog items whose main UPC matches [code] (exactly, then as a short code); when none do, items that
+ * carry it as an additional barcode.
+ */
+internal fun matchCatalogBarcode(items: List<SubCustomerCatalogItemDto>, code: String): List<SubCustomerCatalogItemDto> =
+    matchBarcode(items, code) { it.upc }.ifEmpty { items.filter { item -> item.additionalUpcs.any { upcMatches(it, code) } } }
+
 data class ScanUiState(
     val catalogLoading: Boolean = true,
     val catalogError: String? = null,
@@ -216,7 +223,7 @@ class ScanViewModel(
     private suspend fun runSearch(raw: String, fromEnter: Boolean, offerUnknown: Boolean = true) {
         val q = raw.trim()
         val (exact, matches) = withContext(Dispatchers.Default) {
-            val upcHits = matchBarcode(catalog, q) { it.upc }.distinctBy { it.itemCode }
+            val upcHits = matchCatalogBarcode(catalog, q).distinctBy { it.itemCode }
             val codeHits = catalog.filter { it.itemCode?.trim().equals(q, ignoreCase = true) }.distinctBy { it.itemCode }
             val contains = catalog.asSequence().filter {
                 it.itemName?.contains(q, ignoreCase = true) == true ||

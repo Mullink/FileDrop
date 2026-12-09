@@ -36,11 +36,14 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.InsertChart
 import androidx.compose.material.icons.filled.MilitaryTech
 import androidx.compose.material.icons.filled.Leaderboard
@@ -114,6 +117,12 @@ fun HomeScreen(
     val carts by (context.applicationContext as com.liquorbee.mobile.LiquorBeeApplication).cartStore.state.collectAsState()
     val wholesaleEnabled by (context.applicationContext as com.liquorbee.mobile.LiquorBeeApplication).wholesaleAccess.enabled.collectAsState()
     var scanMode by remember { mutableStateOf(com.liquorbee.mobile.core.ui.ScanModePrefs.get(context)) }
+    val canEditItems = com.liquorbee.mobile.auth.rememberCanEditItems()
+    val app = context.applicationContext as com.liquorbee.mobile.LiquorBeeApplication
+    val adminState by app.adminState.collectAsState()
+    val isAdmin = adminState == com.liquorbee.mobile.LiquorBeeApplication.AdminState.Admin
+    var showAdminPin by remember { mutableStateOf(false) }
+    if (showAdminPin) com.liquorbee.mobile.auth.AdminPinDialog(onDismiss = { showAdminPin = false })
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -149,6 +158,20 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        // Store with an admin PIN: VIEW ONLY opens Admin Login; ADMIN (a reminder to Exit
+                        // Admin before handing the device back) opens the profile menu with Exit Admin.
+                        if (adminState != com.liquorbee.mobile.LiquorBeeApplication.AdminState.NoPin) Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(start = 4.dp)
+                                .background(if (isAdmin) Color(0xFFFCD34D) else Color.White.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
+                                .clickable { if (isAdmin) menuExpanded = true else showAdminPin = true }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        ) {
+                            val tint = if (isAdmin) LiquorBeeNavy else Color.White
+                            Icon(if (isAdmin) Icons.Filled.LockOpen else Icons.Filled.Lock, null, tint = tint, modifier = Modifier.size(12.dp))
+                            Text(if (isAdmin) "ADMIN" else "VIEW ONLY", color = tint, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(Icons.Filled.AccountCircle, contentDescription = "Profile")
                         }
@@ -167,6 +190,31 @@ fun HomeScreen(
                                 }
                             }
                             HorizontalDivider(color = LbBorder, modifier = Modifier.padding(horizontal = 16.dp))
+                            // Admin Login / Exit Admin: only for a store with an admin PIN. Neither logs the store out.
+                            when (adminState) {
+                                com.liquorbee.mobile.LiquorBeeApplication.AdminState.Locked -> DropdownMenuItem(
+                                    text = { Text("Admin Login", fontSize = 14.sp, color = LbText) },
+                                    leadingIcon = { Icon(Icons.Filled.Lock, null, tint = LiquorBeeNavy) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        showAdminPin = true
+                                    }
+                                )
+                                com.liquorbee.mobile.LiquorBeeApplication.AdminState.Admin -> DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Exit Admin", fontSize = 14.sp, color = LbText)
+                                            Text("Signed in as admin", fontSize = 12.sp, color = LbMuted)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Filled.LockOpen, null, tint = Color(0xFFB45309)) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        app.exitAdmin()
+                                    }
+                                )
+                                else -> Unit
+                            }
                             DropdownMenuItem(
                                 text = { Text("Check for Updates", fontSize = 14.sp, color = LbText) },
                                 leadingIcon = { Icon(Icons.Filled.SystemUpdate, null, tint = LiquorBeeNavy) },
@@ -212,6 +260,7 @@ fun HomeScreen(
                         add(ToolItem("Pick Lists", Icons.Filled.Checklist, "pick-lists", Color(0xFF006EF8)))
                         add(ToolItem("Label Printing", Icons.Filled.Print, "label-printing", Color(0xFF006EF8)))
                         add(ToolItem("Inventory Module", Icons.Filled.Inventory2, "pos-inventory-module", Color(0xFFC2410C)))
+                        add(ToolItem("Item Catalog", Icons.Filled.Category, "store-catalog", Color(0xFF0F766E)))
                         if (uiState.showScanInvoice) {
                             add(ToolItem("Scan Invoice", Icons.Filled.DocumentScanner, "scan-invoice-ocr", Color(0xFF7C3AED)))
                         }

@@ -12,11 +12,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ExpandMore
@@ -37,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,15 +51,18 @@ import kotlinx.coroutines.delay
 
 private val DraftSaver = listSaver<PriceCheckDraft, Any>(
     save = { listOf(it.name, it.upc, it.sku, it.description, it.price, it.cost, it.quantity, it.vendorId,
-        it.categoryId, it.active, it.tracking, it.markup, it.margin, it.percentageError) },
+        it.categoryId, it.active, it.tracking, it.markup, it.margin, it.percentageError, it.extras.joinToString("\n")) },
     restore = { PriceCheckDraft(it[0] as String, it[1] as String, it[2] as String, it[3] as String,
         it[4] as String, it[5] as String, it[6] as String, it[7] as String, it[8] as String,
-        it[9] as Boolean, it[10] as Boolean, it[11] as String, it[12] as String, it[13] as String) }
+        it[9] as Boolean, it[10] as Boolean, it[11] as String, it[12] as String, it[13] as String,
+        (it[14] as String).split("\n").filter(String::isNotBlank)) }
 )
 
 @Composable
 internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBack: () -> Unit,
-    onReload: () -> Unit, onSave: (PriceCheckEditDto) -> Unit, title: String = "Price Check") {
+    onReload: () -> Unit, onSave: (PriceCheckEditDto) -> Unit, title: String = "Price Check",
+    /** View only (the store's admin PIN wasn't entered): everything shows, nothing can be changed or saved. */
+    readOnly: Boolean = false) {
     val item = state.editorItem
     if (item == null) {
         BackHandler(onBack = onBack)
@@ -81,7 +87,7 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
     }
     var draft by rememberSaveable(item.itemId, item.revision, stateSaver = DraftSaver) {
         val loaded = PriceCheckDraft.from(item)
-        mutableStateOf(state.pendingPrice?.let { loaded.withPricing(price = String.format(Locale.US, "%.2f", it)) } ?: loaded)
+        mutableStateOf(state.pendingPrice?.takeIf { !readOnly }?.let { loaded.withPricing(price = String.format(Locale.US, "%.2f", it)) } ?: loaded)
     }
     val dirty = draft.isDirty(item)
     var showSavedBanner by remember { mutableStateOf(false) }
@@ -97,6 +103,8 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
     var showQuantityAdjustment by rememberSaveable(item.itemId, item.revision) { mutableStateOf(false) }
     // Quantity, cost and vendor can't be edited here for a case (its stock is the bottle's) or an item with several stock records.
     val stockLocked = item.hasMultipleStockRecords || item.isCase
+    // Fields are disabled while saving, and always when view only.
+    val locked = state.saving || readOnly
     val scroll = rememberScrollState()
     val focus = LocalFocusManager.current
     val money = remember { NumberFormat.getCurrencyInstance(Locale.US) }
@@ -113,6 +121,10 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
             Surface(color = LbPage, shadowElevation = 0.dp) {
                 Column(Modifier.navigationBarsPadding()) {
                     HorizontalDivider(color = LbBorder)
+                    if (readOnly) {
+                        Text(com.liquorbee.mobile.auth.VIEW_ONLY_NOTE, color = LbMuted, fontSize = 13.sp,
+                            modifier = Modifier.fillMaxWidth().padding(16.dp))
+                    } else {
                     if (dirty && !state.saving) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Unsaved changes",
@@ -131,6 +143,7 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
                             if (state.saving) CircularProgressIndicator(Modifier.size(16.dp).padding(end = 4.dp), strokeWidth = 2.dp, color = Color.White)
                             Text("Save")
                         }
+                    }
                     }
                 }
             }
@@ -160,12 +173,12 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
             SectionCard("Quantity on Hand") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedIconButton(onClick = { focus.clearFocus(); showQuantityAdjustment = true },
-                        enabled = !state.saving && !stockLocked,
+                        enabled = !locked && !stockLocked,
                         modifier = Modifier.size(48.dp).semantics { contentDescription = "Add or subtract quantity" },
                         shape = RoundedCornerShape(6.dp)) {
                         Text("±", fontSize = 26.sp, fontWeight = FontWeight.Medium)
                     }
-                    EditField("Quantity on hand", draft.quantity, state.saving || stockLocked,
+                    EditField("Quantity on hand", draft.quantity, locked || stockLocked,
                         KeyboardType.Number, Modifier.weight(1f), showLabel = false) { draft = draft.copy(quantity = it) }
                 }
                 if (item.isCase) Text("This is a case. It uses its bottle item's stock - change quantity, cost and vendor on the bottle item.", color = LbMuted, fontSize = 12.sp)
@@ -174,35 +187,45 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
             SectionCard("Category") {
                 PopupPicker("Category", draft.categoryId,
                     state.categories.map { it.categoryId to it.name.orEmpty() }, item.categoryName,
-                    state.saving) { draft = draft.copy(categoryId = it) }
+                    locked) { draft = draft.copy(categoryId = it) }
             }
             SectionCard("Vendor") {
                 // Shows the vendor set in the POS; it can be changed unless the item has several stock records.
                 PopupPicker("Vendor", draft.vendorId,
                     state.vendors.map { it.vendorId to it.vendorName },
                     if (draft.vendorId == item.vendorId) item.vendorName else "",
-                    state.saving || stockLocked) { draft = draft.copy(vendorId = it) }
+                    locked || stockLocked) { draft = draft.copy(vendorId = it) }
                 if (draft.vendorId.isBlank()) Text("No vendor is set for this item.", color = LbMuted, fontSize = 12.sp)
+                // Other vendors scanned invoices show this item from. The picker above is the POS vendor.
+                val others = item.vendors.filter { !it.isPrimary }
+                if (others.isNotEmpty()) {
+                    Text("Also bought from", color = LbMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
+                    others.forEach { v ->
+                        Text(listOfNotNull(v.vendorName, v.supplierSku?.let { "SKU $it" },
+                            v.invoiceLineCount.takeIf { it > 0 }?.let { "$it invoice" + if (it == 1) "" else "s" }).joinToString(" · "),
+                            color = LbText, fontSize = 13.sp)
+                    }
+                }
             }
             SectionCard("Pricing") {
                 FieldPair(
-                    first = { modifier -> EditField("Cash price ($)", draft.price, state.saving, KeyboardType.Decimal, modifier) { draft = draft.withPricing(price = it) } },
-                    second = { modifier -> EditField("Unit cost ($)", draft.cost, state.saving || stockLocked, KeyboardType.Decimal, modifier) { draft = draft.withPricing(cost = it) } }
+                    first = { modifier -> EditField("Cash price ($)", draft.price, locked, KeyboardType.Decimal, modifier) { draft = draft.withPricing(price = it) } },
+                    second = { modifier -> EditField("Unit cost ($)", draft.cost, locked || stockLocked, KeyboardType.Decimal, modifier) { draft = draft.withPricing(cost = it) } }
                 )
                 FieldPair(
-                    first = { modifier -> EditField("Markup (%)", draft.markup, state.saving, KeyboardType.Decimal, modifier) { draft = draft.withPercent(it, false) } },
-                    second = { modifier -> EditField("Margin (%)", draft.margin, state.saving, KeyboardType.Decimal, modifier) { draft = draft.withPercent(it, true) } }
+                    first = { modifier -> EditField("Markup (%)", draft.markup, locked, KeyboardType.Decimal, modifier) { draft = draft.withPercent(it, false) } },
+                    second = { modifier -> EditField("Margin (%)", draft.margin, locked, KeyboardType.Decimal, modifier) { draft = draft.withPercent(it, true) } }
                 )
                 Text(draft.percentageError.ifBlank { "Markup and margin update cash price. Card price follows your store settings." },
                     color = if (draft.percentageError.isBlank()) LbMuted else LbBad, fontSize = 12.sp, lineHeight = 17.sp)
             }
             SectionCard("Item details") {
-                EditField("Item name", draft.name, state.saving, multiline = true) { draft = draft.copy(name = it) }
+                EditField("Item name", draft.name, locked, multiline = true) { draft = draft.copy(name = it) }
                 // Store naming convention "NAME (SIZE) - SKU", built from the name, size and SKU as they stand now.
                 val suggestedName = remember(draft.name, draft.sku, state.editorSize) {
                     catalogItemName(plainItemName(draft.name, draft.sku), state.editorSize, draft.sku)
                 }
-                if (draft.name.isNotBlank() && suggestedName != draft.name.trim()) {
+                if (!readOnly && draft.name.isNotBlank() && suggestedName != draft.name.trim()) {
                     Surface(color = LbActive.copy(alpha = 0.06f), shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, LbActive.copy(alpha = 0.25f))) {
                         Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically) {
@@ -210,21 +233,23 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
                                 Text("Suggested name", color = LbMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                 Text(suggestedName, color = LbText, fontSize = 13.sp, lineHeight = 17.sp)
                             }
-                            TextButton(onClick = { draft = draft.copy(name = suggestedName) }, enabled = !state.saving) {
+                            TextButton(onClick = { draft = draft.copy(name = suggestedName) }, enabled = !locked) {
                                 Text("Apply", color = LbActive, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
                 }
                 FieldPair(
-                    first = { modifier -> EditField("UPC", draft.upc, state.saving, KeyboardType.Ascii, modifier) { draft = draft.copy(upc = it) } },
-                    second = { modifier -> EditField("SKU", draft.sku, state.saving, KeyboardType.Ascii, modifier) { draft = draft.copy(sku = it) } }
+                    first = { modifier -> EditField("UPC", draft.upc, locked, KeyboardType.Ascii, modifier) { draft = draft.copy(upc = it) } },
+                    second = { modifier -> EditField("SKU", draft.sku, locked, KeyboardType.Ascii, modifier) { draft = draft.copy(sku = it) } }
                 )
+                // Only when the server sends them (an older server doesn't know additional barcodes).
+                if (item.additionalUpcs != null) AdditionalBarcodes(draft, locked, readOnly) { draft = it; validation = null }
             }
             SectionCard("Availability") {
-                SettingRow("Active item", "Available for sale", draft.active, state.saving) { draft = draft.copy(active = it) }
+                SettingRow("Active item", "Available for sale", draft.active, locked) { draft = draft.copy(active = it) }
                 HorizontalDivider(color = LbDivider)
-                SettingRow("Track inventory", "Keep a quantity on hand", draft.tracking, state.saving) { draft = draft.copy(tracking = it) }
+                SettingRow("Track inventory", "Keep a quantity on hand", draft.tracking, locked) { draft = draft.copy(tracking = it) }
             }
         }
         AnimatedVisibility(
@@ -257,6 +282,58 @@ internal fun PriceCheckEditor(state: PriceCheckUiState, onNext: () -> Unit, onBa
             text = { Text("Your item changes have not been saved.") },
             confirmButton = { TextButton(onClick = { pending = null; action() }) { Text("Discard changes") } },
             dismissButton = { TextButton(onClick = { pending = null }) { Text("Keep editing") } })
+    }
+}
+
+/**
+ * The item's additional barcodes: each also scans as this item. Add one (type it, or tap the field and
+ * scan), remove one, or make one the main UPC (the current main UPC becomes additional). Saved with Save.
+ */
+@Composable
+private fun AdditionalBarcodes(draft: PriceCheckDraft, disabled: Boolean, readOnly: Boolean, onChange: (PriceCheckDraft) -> Unit) {
+    var newCode by rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val add = {
+        error = draft.extraError(newCode)
+        if (error == null) { onChange(draft.withExtra(newCode)); newCode = "" }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Additional barcodes", color = LbMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        if (draft.extras.isEmpty()) Text(if (readOnly) "None." else "None yet. Add other barcodes this item comes with, like a new label's code.",
+            color = LbMuted, fontSize = 12.sp, lineHeight = 16.sp)
+        draft.extras.forEach { code ->
+            Surface(color = LbPage, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, LbBorder)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(code, Modifier.weight(1f), color = LbText, fontSize = 14.sp)
+                    if (!readOnly) {
+                        TextButton(onClick = { error = null; onChange(draft.withMainUpc(code)) }, enabled = !disabled) {
+                            Text("Make main", color = LbActive, fontSize = 13.sp)
+                        }
+                        IconButton(onClick = { error = null; onChange(draft.withoutExtra(code)) }, enabled = !disabled) {
+                            Icon(Icons.Default.Close, "Remove $code", tint = LbMuted, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+        if (!readOnly) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = newCode, onValueChange = { newCode = it; error = null }, enabled = !disabled,
+                    modifier = Modifier.weight(1f).semantics { contentDescription = "New additional barcode" },
+                    placeholder = { Text("Scan or type a barcode", fontSize = 14.sp) }, singleLine = true, isError = error != null,
+                    shape = RoundedCornerShape(6.dp), textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, color = LbText),
+                    // A hardware scanner types the code and presses Enter, which adds it.
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { add() }),
+                    colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = LbBorder, focusedBorderColor = LbActive,
+                        unfocusedContainerColor = LbPage, focusedContainerColor = LbPage))
+                OutlinedButton(onClick = add, enabled = !disabled && newCode.isNotBlank(), shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("Add") }
+            }
+            error?.let { Text(it, color = LbBad, fontSize = 12.sp) }
+            if (draft.extras.isNotEmpty()) Text("Make main swaps a barcode with the UPC above. Changes apply when you tap Save.",
+                color = LbMuted, fontSize = 12.sp, lineHeight = 16.sp)
+        }
     }
 }
 
@@ -340,7 +417,9 @@ private fun EditField(label: String, value: String, disabled: Boolean, keyboard:
             shape = RoundedCornerShape(6.dp), textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, color = LbText),
             keyboardOptions = KeyboardOptions(keyboardType = keyboard),
             colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = LbBorder, focusedBorderColor = LbActive,
-                unfocusedContainerColor = LbPage, focusedContainerColor = LbPage, disabledContainerColor = LbPage))
+                unfocusedContainerColor = LbPage, focusedContainerColor = LbPage, disabledContainerColor = LbPage,
+                // Still readable when disabled - view-only users read every value here.
+                disabledTextColor = LbText.copy(alpha = 0.7f), disabledBorderColor = LbBorder))
     }
 }
 

@@ -248,7 +248,7 @@ private fun SubmitDialog(uiState: LbCartUiState, carts: CartsSnapshot, estTotal:
         title = { Text("Send to LiquorBee", color = LbText, fontWeight = FontWeight.Medium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Add ${itemCount(carts.lb.size)} ($cases cases${if (estTotal > 0) ", ~${money(estTotal)}" else ""}) to your LiquorBee order?",
+                Text("Add ${itemCount(carts.lb.size)} (${caseCount(cases)}${if (estTotal > 0) ", ~${money(estTotal)}" else ""}) to your LiquorBee order?",
                     color = LbMuted, fontSize = 14.sp)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
@@ -276,7 +276,7 @@ private fun StageDialog(uiState: LbCartUiState, carts: CartsSnapshot, viewModel:
         title = { Text("Stage order", color = LbText, fontWeight = FontWeight.Medium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Save ${itemCount(carts.lb.size)} (${carts.lbCount} cases) to finish later here or on the web. The cart is cleared.",
+                Text("Save ${itemCount(carts.lb.size)} (${caseCount(carts.lbCount)}) to finish later here or on the web. The cart is cleared.",
                     color = LbMuted, fontSize = 14.sp)
                 FilterChip(selected = uiState.stageTargetId == null, onClick = { viewModel.setStageTarget(null) }, label = { Text("New order") }, colors = chipColors)
                 if (uiState.stageTargetId == null) {
@@ -323,7 +323,7 @@ private fun LoadStagedDialog(uiState: LbCartUiState, carts: CartsSnapshot, viewM
                             Column(Modifier.fillMaxWidth().background(LbPage, LbControlShape)
                                 .clickable { viewModel.loadStagedOrder(order) }.padding(horizontal = 12.dp, vertical = 10.dp)) {
                                 Text(order.name, color = LbText, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                                Text(listOfNotNull("${itemCount(order.lines.size)} · ${order.cases} cases", order.createdDate?.take(10)).joinToString(" · "),
+                                Text(listOfNotNull("${itemCount(order.lines.size)} · ${caseCount(order.cases)}", stagedDate(order.createdDate)).joinToString(" · "),
                                     color = LbMuted, fontSize = 12.sp)
                             }
                         }
@@ -336,3 +336,17 @@ private fun LoadStagedDialog(uiState: LbCartUiState, carts: CartsSnapshot, viewM
     )
 }
 
+private fun caseCount(n: Int) = if (n == 1) "1 case" else "$n cases"
+
+/**
+ * A staged order's date as "Dec 8, 2026". The server sends either ISO ("2026-12-08T16:18:32") or SQL
+ * Server's default text ("Dec  8 2026  4:18PM"); anything else is shown as sent.
+ */
+private fun stagedDate(raw: String?): String? {
+    val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val out = java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.US)
+    val iso = runCatching { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { isLenient = false }.parse(text.take(10)) }.getOrNull()
+    if (iso != null) return out.format(iso)
+    val sql = runCatching { java.text.SimpleDateFormat("MMM d yyyy", java.util.Locale.US).parse(text.replace(Regex("\\s+"), " ")) }.getOrNull()
+    return sql?.let { out.format(it) } ?: text
+}

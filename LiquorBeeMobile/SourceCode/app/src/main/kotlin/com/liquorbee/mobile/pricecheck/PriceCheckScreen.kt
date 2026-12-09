@@ -97,11 +97,13 @@ fun PriceCheckScreen(
     onSwitchToStock: ((query: String) -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val canEditItems = com.liquorbee.mobile.auth.rememberCanEditItems()
     if (uiState.editorOpen) {
         // Opened from Scan's "Edit Item": done editing goes back to Scan, not to an empty lookup.
         PriceCheckEditor(uiState, onNext = { viewModel.closeEditor(); if (returnAfterEdit) onBack() },
             onBack = { viewModel.closeEditor(); onBack() }, onReload = viewModel::editItem, onSave = viewModel::saveItem,
-            title = if (returnAfterEdit) "Edit Item" else "Price Check")
+            title = if (!canEditItems) "Item Details" else if (returnAfterEdit) "Edit Item" else "Price Check",
+            readOnly = !canEditItems)
         return
     }
     val upcFocusRequester = remember { FocusRequester() }
@@ -173,7 +175,7 @@ fun PriceCheckScreen(
                         )
                         if (ItemMatching.looksLikeBarcode(uiState.upcText.trim())) {
                             OutlinedButton(onClick = { dismissedBarcode = null }, modifier = Modifier.padding(top = 12.dp)) {
-                                Text("Link or create item", color = LbActive)
+                                Text(if (canEditItems) "Link or create item" else "Look up barcode", color = LbActive)
                             }
                         }
                     }
@@ -185,7 +187,7 @@ fun PriceCheckScreen(
     UnknownBarcodeFlow(
         barcode = unknownBarcode,
         onDismiss = { dismissedBarcode = scanned },
-        onResolved = { barcode, _ -> dismissedBarcode = null; viewModel.onBarcodeSaved(barcode) },
+        onResolved = { barcode, _, itemId -> dismissedBarcode = null; viewModel.onBarcodeSaved(barcode, itemId) },
         onScanAnother = { code -> dismissedBarcode = null; viewModel.onUpcChanged(code) }
     )
 

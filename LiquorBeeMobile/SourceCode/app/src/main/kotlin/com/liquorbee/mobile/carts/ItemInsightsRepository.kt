@@ -3,6 +3,7 @@ package com.liquorbee.mobile.carts
 import com.liquorbee.mobile.core.network.ApiService
 import com.liquorbee.mobile.core.network.PricingItemDto
 import com.liquorbee.mobile.core.network.ShelfReviewItemDto
+import com.liquorbee.mobile.core.network.Top20RankDto
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +32,9 @@ enum class ShelfTier(val label: String, val action: String) {
 data class ItemInsightsState(
     val pricing: Map<String, PricingItemDto> = emptyMap(),
     val shelf: Map<String, ShelfReviewItemDto> = emptyMap(),
+    /** 80/20 top sellers by SKU (upper case). */
+    val top20: Map<String, Top20RankDto> = emptyMap(),
+    val top20Available: Boolean = false,
     val loaded: Boolean = false,
     val loading: Boolean = false,
     val pricingAvailable: Boolean = false,
@@ -39,11 +43,12 @@ data class ItemInsightsState(
     /** Rows are keyed by ItemId and by SKU so either lookup finds them. */
     fun pricingFor(itemId: String?, sku: String?): PricingItemDto? = key(itemId)?.let { pricing[it] } ?: key(sku)?.let { pricing["sku:$it"] }
     fun shelfFor(itemId: String?, sku: String?): ShelfReviewItemDto? = key(itemId)?.let { shelf[it] } ?: key(sku)?.let { shelf["sku:$it"] }
+    fun top20For(sku: String?): Top20RankDto? = key(sku)?.let { top20[it] }
     private fun key(v: String?) = v?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
 }
 
 /**
- * Margin Monitoring and Shelf Review data for Scan's item card, loaded once per session (both are
+ * Margin Monitoring, Shelf Review and 80/20 Rule data for Scan's item card, loaded once per session (both are
  * whole-store reports) and looked up per scanned item. Either may be unavailable for an account;
  * Scan then just leaves that line out.
  */
@@ -60,13 +65,16 @@ class ItemInsightsRepository(private val api: ApiService) {
             // Same 90-day lookback as the web Shelf Review, but every item rather than only recent receipts,
             // so any scanned item gets a status.
             val shelf = async { runCatching { api.getShelfReview(SHELF_LOOKBACK_DAYS, false).takeIf { it.isSuccessful }?.body() }.getOrNull() }
+            val top = async { runCatching { api.getTop20PercentItemRanks(SHELF_LOOKBACK_DAYS).takeIf { it.isSuccessful }?.body() }.getOrNull() }
             val p = pricing.await()
             val s = shelf.await()
+            val t = top.await()
             _state.value = ItemInsightsState(
                 pricing = p.orEmpty().index({ it.itemId }, { it.itemCode }),
                 shelf = s.orEmpty().index({ it.itemId }, { it.sku }),
                 loaded = true, loading = false,
-                pricingAvailable = p != null, shelfAvailable = s != null
+                top20 = t.orEmpty().mapNotNull { r -> r.itemCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }?.let { it to r } }.toMap(),
+                pricingAvailable = p != null, shelfAvailable = s != null, top20Available = t != null
             )
         }
     }

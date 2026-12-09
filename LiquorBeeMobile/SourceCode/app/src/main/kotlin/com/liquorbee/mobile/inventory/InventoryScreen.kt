@@ -251,7 +251,8 @@ private fun CategorySelectView(uiState: InventoryUiState, viewModel: InventoryVi
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // Zeroing quantities changes items, so it needs the admin PIN.
+        if (com.liquorbee.mobile.auth.rememberCanEditItems()) Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = uiState.zeroOutCurrentQty, onCheckedChange = viewModel::onZeroOutChanged)
             Text("Zero out current qty before counting")
         }

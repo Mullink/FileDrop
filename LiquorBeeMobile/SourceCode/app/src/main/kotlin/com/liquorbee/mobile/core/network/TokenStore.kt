@@ -53,10 +53,21 @@ class TokenStore(context: Context) {
     val isLoggedIn: Boolean
         get() = !token.isNullOrBlank()
 
-    // Only tears down the active session (token/username) - remembered credentials are untouched
-    // so a "Remember Me" login survives a logout.
+    // Mobile admin PIN (LiquorBeePosCustomers.MobileAdminPin). When the store has one, items can only
+    // be changed after the PIN was entered this session; otherwise the app is view-only for items.
+    var adminPinRequired: Boolean
+        get() = prefs.getBoolean(KEY_ADMIN_PIN_REQUIRED, false)
+        set(value) { prefs.edit().putBoolean(KEY_ADMIN_PIN_REQUIRED, value).apply() }
+
+    var adminUnlocked: Boolean
+        get() = prefs.getBoolean(KEY_ADMIN_UNLOCKED, false)
+        set(value) { prefs.edit().putBoolean(KEY_ADMIN_UNLOCKED, value).apply() }
+
+    // Only tears down the active session (token/username/admin access) - remembered credentials are
+    // untouched so a "Remember Me" login survives a logout. The admin PIN is never remembered.
     fun clear() {
-        prefs.edit().remove(KEY_TOKEN).remove(KEY_USERNAME).apply()
+        prefs.edit().remove(KEY_TOKEN).remove(KEY_USERNAME)
+            .remove(KEY_ADMIN_PIN_REQUIRED).remove(KEY_ADMIN_UNLOCKED).apply()
     }
 
     fun clearRememberedCredentials() {
@@ -73,5 +84,7 @@ class TokenStore(context: Context) {
         const val KEY_REMEMBER_ME = "remember_me_enabled"
         const val KEY_REMEMBERED_USERNAME = "remembered_username"
         const val KEY_REMEMBERED_PASSWORD = "remembered_password"
+        const val KEY_ADMIN_PIN_REQUIRED = "admin_pin_required"
+        const val KEY_ADMIN_UNLOCKED = "admin_unlocked"
     }
 }

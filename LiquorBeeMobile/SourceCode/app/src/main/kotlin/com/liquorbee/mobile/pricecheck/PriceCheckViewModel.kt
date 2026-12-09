@@ -242,11 +242,21 @@ class PriceCheckViewModel(
 
     private var savedRetries = 0
 
-    /** The not-found screen just created or linked this barcode: look it up (with retries) and open it. */
-    fun onBarcodeSaved(barcode: String) {
+    /**
+     * The not-found screen just created or linked this barcode. With the saved item's ItemId, open it
+     * right away - the barcode lookup can trail the save (it reads the server's synced item list).
+     * Without one (an older server), look the barcode up with retries.
+     */
+    fun onBarcodeSaved(barcode: String, itemId: String? = null) {
         savedRetries = 0
-        _uiState.value = _uiState.value.copy(savedBarcode = barcode.trim())
-        onUpcChanged(barcode)
+        val code = barcode.trim()
+        _uiState.value = _uiState.value.copy(savedBarcode = code)
+        if (itemId.isNullOrBlank()) { onUpcChanged(barcode); return }
+        lookupJob?.cancel(); searchJob?.cancel()
+        _uiState.value = _uiState.value.copy(upcText = code, upcLoading = false, notFound = false, lookupError = null,
+            selectedItem = null, nameResults = emptyList(), ambiguousMatches = emptyList(), showAmbiguousDialog = false)
+        directItemId = itemId
+        loadEditor { itemId }
     }
 
     fun closeEditor() {
@@ -272,6 +282,10 @@ class PriceCheckViewModel(
                     error(message ?: "Could not save this item.")
                 }
                 val saved = response.body() ?: error("The save could not be confirmed. Reload the item.")
+                // Scans on this phone find the item by its new barcodes right away.
+                if (saved.additionalUpcs != null || saved.upc != item.upc) runCatching {
+                    catalogRepository?.updateItemBarcodes(saved.itemId, saved.upc, saved.additionalUpcs.orEmpty())
+                }
                 _uiState.value = _uiState.value.copy(editorItem = saved, editorOpen = true,
                     upcText = saved.upc, nameResults = emptyList(), ambiguousMatches = emptyList(), saveMessage = "Changes saved")
             } catch (e: CancellationException) { throw e }

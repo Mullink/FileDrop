@@ -268,9 +268,26 @@ data class PriceCheckEditDto(
     val discountEligible: Boolean? = null,
     val categoryName: String = "",
     val vendorName: String = "",
+    /** Every vendor of the item: the POS vendor first (isPrimary), then vendors scanned invoices show it from. */
+    val vendors: List<ItemVendorDto> = emptyList(),
     val hasMultipleStockRecords: Boolean = false,
     /** A case item: its quantity, cost and vendor belong to the bottle item and can't be edited here. */
-    val isCase: Boolean = false
+    val isCase: Boolean = false,
+    /**
+     * Extra barcodes that also scan as this item. Null from a server that doesn't support them; sent
+     * back as null, the server leaves them alone.
+     */
+    val additionalUpcs: List<String>? = null
+)
+
+/** A vendor an item comes from: the POS vendor (isPrimary) or one a scanned invoice showed it from. */
+@Serializable
+data class ItemVendorDto(
+    val vendorName: String = "",
+    val isPrimary: Boolean = false,
+    /** The vendor's own code for the item, from its invoice. */
+    val supplierSku: String? = null,
+    val invoiceLineCount: Int = 0
 )
 
 @Serializable
@@ -292,7 +309,9 @@ data class SubCustomerCatalogItemDto(
     val cost: Double = 0.0,
     val retailPrice: Double = 0.0,
     val subCustomerPrice: Double = 0.0,
-    val upc: String? = null
+    val upc: String? = null,
+    /** Extra barcodes for this item - filled in by CatalogRepository from Products/GetAdditionalUpcs. */
+    val additionalUpcs: List<String> = emptyList()
 )
 
 /** Units ordered from the distributor that haven't shipped yet (Restock/GetQtyOnReserve). */
@@ -642,6 +661,8 @@ data class ReorderCartConfigDto(
 
 @Serializable
 data class WholesaleOrderItemDto(
+    /** The POS cart line; sent back unchanged when the order is edited. */
+    val cartId: String? = null,
     val itemId: String? = null,
     val itemCode: String? = null,
     val size: String? = null,
@@ -674,11 +695,36 @@ data class WholesaleOrderDto(
     val label: String get() = orderNumber?.takeIf { it.isNotBlank() } ?: referenceNumber?.takeIf { it.isNotBlank() } ?: orderId.orEmpty()
 }
 
+/** SubCustomers/PatchManagementOrder: every existing line with its new quantity (0 removes it), then new lines. */
+@Serializable
+data class PatchWholesaleOrderItemDto(
+    val cartId: String? = null,
+    val itemId: String? = null,
+    val itemCode: String? = null,
+    val itemName: String? = null,
+    val quantity: Int,
+    val price: Double = 0.0,
+    val note: String? = null
+)
+
+@Serializable
+data class PatchWholesaleOrderDto(val orderId: String, val items: List<PatchWholesaleOrderItemDto>, val notes: String = "")
+
 /** PickLists/Email/{id}: up to 5 addresses separated by commas; message is an optional note. */
 @Serializable
 data class EmailPickListRequest(val toEmail: String, val message: String? = null)
 
 // ---- Item insights on Scan: Margin Monitoring + Shelf Review (same endpoints as those web pages) ----
+
+/** Products/GetTop20PercentItemRanks: one 80/20 top seller (rank 1 = most revenue) out of totalItemCount. */
+@Serializable
+data class Top20RankDto(
+    val itemCode: String? = null,
+    val rank: Int = 0,
+    val totalItemCount: Int = 0,
+    val totalRevenue: Double? = null,
+    val totalQtySold: Double? = null
+)
 
 /** Products/GetAllItemsForPricing/0 (ABC stores) or Products/GetGeneralMarkupItems (General stores). Margins are percents. */
 @Serializable
@@ -709,3 +755,36 @@ data class ShelfReviewItemDto(
 /** UniversalProducts/{sku}/StoreItem - the barcode and SKU a store item was just created with. */
 @Serializable
 data class UniversalStoreItemLink(val upc: String, val sku: String, val note: String? = null)
+
+@Serializable
+data class MobileAdminPinRequest(val pin: String)
+
+/** One additional barcode of a store item (Products/GetAdditionalUpcs). */
+@Serializable
+data class ItemBarcodeDto(val itemId: String = "", val sku: String = "", val upc: String = "")
+
+/** One row of the store's whole item list (Products/GetStoreCatalog): a bottle item or a case item. */
+@Serializable
+data class StoreCatalogItemDto(
+    val itemId: String = "",
+    val name: String = "",
+    val sku: String = "",
+    /** Main barcode; blank when the item only has a placeholder. */
+    val upc: String = "",
+    val additionalUpcs: List<String> = emptyList(),
+    val price: Double = 0.0,
+    val cost: Double = 0.0,
+    /** On hand; for a case, its bottle item's stock. */
+    val quantity: Int = 0,
+    val active: Boolean = true,
+    val categoryName: String = "",
+    val vendorName: String = "",
+    /** Other vendors scanned invoices show this item from, besides [vendorName]. */
+    val additionalVendors: List<String> = emptyList(),
+    val isCase: Boolean = false,
+    /** Bottles per case (1 for a bottle item). */
+    val caseSize: Int = 1,
+    val inventoryId: String = "",
+    /** For a case: its bottle (loose) item - the one with the same inventory id. */
+    val bottleItemId: String? = null
+)
