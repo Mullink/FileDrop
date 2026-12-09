@@ -2,6 +2,7 @@ package com.liquorbee.mobile.carts
 
 import com.liquorbee.mobile.core.network.ApiService
 import com.liquorbee.mobile.core.network.CaseBarcodeDto
+import com.liquorbee.mobile.core.network.StoreCatalogItemDto
 import com.liquorbee.mobile.core.network.SubCustomerCatalogItemDto
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,10 +33,42 @@ class CatalogRepository(private val api: ApiService) {
         if (!forceRefresh) general?.let { return it }
         val response = api.getOrderCatalog(currentCustomerId(), "")
         if (!response.isSuccessful) error("Couldn't load your items. Check your connection and try again.")
-        val items = response.body().orEmpty().filter { !it.itemCode.isNullOrBlank() }
+        val items = withAdditionalUpcs(response.body().orEmpty().filter { !it.itemCode.isNullOrBlank() })
         general = items
         if (forceRefresh) cases = null
         items
+    }
+
+    /**
+     * The order catalog only has each item's main UPC: attach the items' additional barcodes so scans of
+     * those find the item too. Best effort - without them (older server, network) the catalog is unchanged.
+     */
+    private suspend fun withAdditionalUpcs(items: List<SubCustomerCatalogItemDto>): List<SubCustomerCatalogItemDto> {
+        val rows = runCatching { api.getAdditionalUpcs().takeIf { it.isSuccessful }?.body() }.getOrNull()
+        if (rows.isNullOrEmpty()) return items
+        val byItem = rows.filter { it.itemId.isNotBlank() && it.upc.isNotBlank() }.groupBy({ it.itemId }, { it.upc.trim() })
+        return items.map { item -> byItem[item.itemId]?.let { item.copy(additionalUpcs = it.distinct()) } ?: item }
+    }
+
+    /**
+     * An item's barcodes just changed on this phone (Edit Item / link a barcode): update the cached
+     * catalogs so the next scan finds it by its new barcodes without a full reload.
+     */
+    suspend fun updateItemBarcodes(itemId: String, upc: String, additionalUpcs: List<String>) = mutex.withLock {
+        general = general?.map { if (it.itemId == itemId) it.copy(upc = upc, additionalUpcs = additionalUpcs) else it }
+        storeItems = storeItems?.map { if (it.itemId == itemId) it.copy(upc = upc, additionalUpcs = additionalUpcs) else it }
+        if (cases?.any { it.itemId == itemId } == true) cases = null // re-read: one row per case barcode
+    }
+
+    private var storeItems: List<StoreCatalogItemDto>? = null
+
+    /** The store's whole item list (bottles and cases) for the Item Catalog screen, cached for the session. */
+    suspend fun storeCatalog(forceRefresh: Boolean = false): List<StoreCatalogItemDto> {
+        if (!forceRefresh) storeItems?.let { return it }
+        val response = api.getStoreCatalog()
+        if (response.code() == 404) error("The item catalog isn't available on your server yet.")
+        if (!response.isSuccessful) error("Couldn't load your items. Check your connection and try again.")
+        return response.body().orEmpty().also { storeItems = it }
     }
 
     private var cases: List<CaseBarcodeDto>? = null
@@ -154,6 +187,7 @@ class CatalogRepository(private val api: ApiService) {
     fun clear() {
         metadata = null
         cases = null
+        storeItems = null
         synchronized(reserve) { reserve.clear() }
         market = null
         customerId = null

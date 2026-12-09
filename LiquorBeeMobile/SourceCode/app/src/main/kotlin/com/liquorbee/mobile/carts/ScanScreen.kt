@@ -2,6 +2,7 @@ package com.liquorbee.mobile.carts
 
 import com.liquorbee.mobile.core.ui.LbWarn
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -55,6 +56,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -114,6 +118,8 @@ fun ScanScreen(
         .wholesaleAccess.enabled.collectAsState()
     var reorderSettingsOpen by remember { mutableStateOf(false) }
     var cartsOpen by remember { mutableStateOf(false) }
+    // View only (admin PIN not entered): Edit Item becomes Item Details, opening the item read-only.
+    val canEditItems = com.liquorbee.mobile.auth.rememberCanEditItems()
     val searchFocus = remember { FocusRequester() }
     // Which list's quantity is being typed in (tap the number on a tile).
     var editingList by remember { mutableStateOf<String?>(null) }
@@ -192,7 +198,7 @@ fun ScanScreen(
                     ) {
                         ItemCard(selected, onClose = viewModel::clearSelection, reorder = reorder, insights = insights,
                             linkedBarcode = uiState.linkedBarcode, caseScan = uiState.caseScan, onReorderSettings = { reorderSettingsOpen = true },
-                            onUseSuggestedPrice = { price ->
+                            onUseSuggestedPrice = if (!canEditItems) null else { price ->
                                 onEditItem(selected.itemId?.takeIf { it.isNotBlank() },
                                     selected.upc?.takeIf { it.isNotBlank() } ?: selected.itemCode.orEmpty(), price)
                             })
@@ -214,7 +220,8 @@ fun ScanScreen(
                                 enabled = !uiState.restockBusy, onClick = viewModel::addToRestock,
                                 onLongClick = { viewModel.openRestockPickList(onOpenPickList) },
                                 qty = restockQty, onQty = { viewModel.setRestockQty(it) }, onEditQty = { editingList = "restock" })
-                            ActionTile("Edit Item", "Price & details", Icons.Filled.Edit, PriceAccent, Modifier.weight(1f),
+                            ActionTile(if (canEditItems) "Edit Item" else "Item Details", if (canEditItems) "Price & details" else "View only",
+                                if (canEditItems) Icons.Filled.Edit else Icons.Filled.Visibility, PriceAccent, Modifier.weight(1f),
                                 onClick = { onEditItem(selected.itemId?.takeIf { it.isNotBlank() },
                                     selected.upc?.takeIf { it.isNotBlank() } ?: selected.itemCode.orEmpty(), null) })
                         }
@@ -255,7 +262,7 @@ fun ScanScreen(
     }
 
     UnknownBarcodeFlow(barcode = uiState.unknownBarcode, onDismiss = viewModel::dismissUnknown,
-        onResolved = { barcode, note -> viewModel.onUnknownResolved(barcode, note) },
+        onResolved = { barcode, note, _ -> viewModel.onUnknownResolved(barcode, note) },
         onScanAnother = viewModel::scanFromOutside)
 
     if (reorderSettingsOpen) ReorderSettingsDialog(reorder,
@@ -311,7 +318,8 @@ private fun ItemCard(
     linkedBarcode: String?,
     caseScan: CaseScan?,
     onReorderSettings: () -> Unit,
-    onUseSuggestedPrice: (Double) -> Unit
+    /** Null when view only: the suggested price is shown but can't be applied. */
+    onUseSuggestedPrice: ((Double) -> Unit)?
 ) {
     Column(Modifier.fillMaxWidth().background(Color.White, CardShape).border(1.dp, LbBorder, CardShape).padding(16.dp)) {
         Row(verticalAlignment = Alignment.Top) {
@@ -335,30 +343,82 @@ private fun ItemCard(
                 }
             }
         }
-        // Status lines: barcode link, reorder (tap to change the setting), margin, shelf review.
-        Column(Modifier.fillMaxWidth().padding(top = 12.dp).border(1.dp, LbBorder, FieldShape)) {
-            var first = true
-            @Composable fun line(label: String, text: String, color: Color, detail: String? = null, onClick: (() -> Unit)? = null) {
-                if (!first) androidx.compose.material3.HorizontalDivider(color = LbBorder)
-                first = false
-                StatusLine(label, text, color, detail, onClick)
-            }
-            if (caseScan != null) line("Case", "Case of ${caseScan.size} scanned · Wholesale and Restock add ${caseScan.size} bottles per tap",
-                LbActive, "${caseScan.name} · UPC ${caseScan.upc}")
-            if (linkedBarcode != null) line("Link", "\u2713 Barcode $linkedBarcode linked to this item", LbGood)
-            reorderStatus(item.itemCode, reorder)?.let { (text, color) -> line("Reorder", text, color, onClick = onReorderSettings) }
+        // Status lines: barcode link, reorder (tap to change the setting), margin, shelf review, 80/20.
+        val lines = buildList {
+            if (caseScan != null) add(Status("Case", "Case of ${caseScan.size} scanned · Wholesale and Restock add ${caseScan.size} bottles per tap",
+                LbActive, "${caseScan.name} · UPC ${caseScan.upc}"))
+            if (linkedBarcode != null) add(Status("Link", "✓ Barcode $linkedBarcode linked to this item", LbGood))
+            reorderStatus(item.itemCode, reorder)?.let { (text, color) -> add(Status("Reorder", text, color, onClick = onReorderSettings)) }
             marginStatus(item, insights)?.let { (text, color, detail) ->
                 // Below target with a suggested price: tap opens Edit Item with that price typed in, ready to save.
-                val suggested = suggestedPrice(item, insights)
-                line("Margin", text, color, if (suggested != null) "$detail \u00b7 tap to use" else detail,
-                    onClick = suggested?.let { { onUseSuggestedPrice(it) } })
+                val suggested = suggestedPrice(item, insights)?.takeIf { onUseSuggestedPrice != null }
+                add(Status("Margin", text, color, if (suggested != null) "$detail · tap to use" else detail,
+                    onClick = suggested?.let { { onUseSuggestedPrice?.invoke(it) } }))
             }
-            shelfStatus(item, insights)?.let { (text, color, detail) -> line("Shelf", text, color, detail) }
+            shelfStatus(item, insights)?.let { (text, color, detail) -> add(Status("Shelf", text, color, detail)) }
                 // Shelf Review only covers items with stock on hand.
-                ?: if (insights.shelfAvailable && item.qtyOnHand <= 0) line("Shelf", "Not reviewed \u00b7 no stock on hand", LbMuted) else Unit
-            if (first && insights.loading) line("Status", "Loading margin and shelf review\u2026", LbMuted)
+                ?: if (insights.shelfAvailable && item.qtyOnHand <= 0) add(Status("Shelf", "Not reviewed · no stock on hand", LbMuted)) else Unit
+            top20Status(item, insights)?.let { (text, color, detail) -> add(Status("80/20", text, color, detail)) }
+            if (isEmpty() && insights.loading) add(Status("Status", "Loading margin and shelf review…", LbMuted))
+        }
+        if (lines.isNotEmpty()) StatusPanel(lines)
+    }
+}
+
+/** One line of the item card's status panel. [short] is its condensed form (the text before the first " · "). */
+private data class Status(val label: String, val text: String, val color: Color, val detail: String? = null, val onClick: (() -> Unit)? = null) {
+    val short: String get() = text.substringBefore(" · ")
+}
+
+/**
+ * The item card's status panel: the full lines, or (collapsed) one chip per line so the action tiles
+ * stay on screen. Tap the header to switch; the choice is remembered on this device.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun StatusPanel(lines: List<Status>) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("scan_screen", android.content.Context.MODE_PRIVATE) }
+    var expanded by remember { mutableStateOf(prefs.getBoolean("status_expanded", true)) }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp).border(1.dp, LbBorder, FieldShape)) {
+        Row(Modifier.fillMaxWidth().clickable { expanded = !expanded; prefs.edit().putBoolean("status_expanded", expanded).apply() }
+            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Item status", color = LbMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(if (expanded) "Less" else "More", color = LbActive, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null,
+                tint = LbActive, modifier = Modifier.size(18.dp))
+        }
+        androidx.compose.material3.HorizontalDivider(color = LbBorder)
+        if (expanded) {
+            lines.forEachIndexed { i, line ->
+                if (i > 0) androidx.compose.material3.HorizontalDivider(color = LbBorder)
+                StatusLine(line.label, line.text, line.color, line.detail, line.onClick)
+            }
+        } else {
+            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                lines.forEach { line ->
+                    Row(Modifier.border(1.dp, LbBorder, RoundedCornerShape(12.dp))
+                        .then(if (line.onClick != null) Modifier.clickable(onClick = line.onClick) else Modifier)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)) {
+                        Text("${line.label} ", color = LbMuted, fontSize = 12.sp)
+                        Text(line.short, color = line.color, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                }
+            }
         }
     }
+}
+
+/** 80/20 Rule (last 90 days): a top seller, with its revenue rank, or not one. */
+private fun top20Status(item: SubCustomerCatalogItemDto, insights: ItemInsightsState): Triple<String, Color, String?>? {
+    if (!insights.top20Available) return null
+    val row = insights.top20For(item.itemCode)
+        ?: return Triple("Not a top seller · outside the items that make 80% of revenue", LbMuted, "Last 90 days")
+    val detail = listOfNotNull(row.totalRevenue?.let { "${money(it)} revenue" },
+        row.totalQtySold?.let { "${it.toInt()} sold" }, "last 90 days").joinToString(" · ")
+    val of = if (row.totalItemCount > 0) " of ${row.totalItemCount}" else ""
+    return Triple("Top seller #${row.rank} · one of the items that make 80% of revenue", LbGood, detail.let { "#${row.rank}$of · $it" })
 }
 
 @Composable

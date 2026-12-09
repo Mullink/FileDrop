@@ -131,7 +131,8 @@ fun PickListScreen(viewModel: PickListViewModel, onBack: () -> Unit) {
             )
         },
         bottomBar = {
-            if (list != null) BottomActions(list, state.working, onComplete = { confirmComplete = true }, onReopen = viewModel::reopen)
+            if (list != null) BottomActions(list, state.working, onComplete = { confirmComplete = true }, onReopen = viewModel::reopen,
+                markingReady = state.markingReady, orderReady = state.orderMarkedReady, onMarkReady = viewModel::markOrderReady)
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
@@ -249,6 +250,22 @@ fun PickListScreen(viewModel: PickListViewModel, onBack: () -> Unit) {
         )
     }
 
+    if (state.markReadyPrompt && list != null) {
+        val ref = list.sourceRef?.trim()?.removePrefix("#").orEmpty()
+        AlertDialog(
+            onDismissRequest = viewModel::dismissMarkReady,
+            containerColor = Color.White,
+            title = { Text("Mark order #$ref ready?", color = LbText, fontWeight = FontWeight.SemiBold) },
+            text = { Text("The order is picked. Mark it ready on the POS so the customer can pick it up.", color = LbMuted) },
+            confirmButton = {
+                TextButton(onClick = viewModel::markOrderReady, enabled = !state.markingReady) {
+                    Text(if (state.markingReady) "Marking…" else "Mark ready", color = LbActive)
+                }
+            },
+            dismissButton = { TextButton(onClick = viewModel::dismissMarkReady) { Text("Not now", color = LbText) } }
+        )
+    }
+
     editing?.let { item ->
         QuantityDialog(title = "Picked · ${item.itemName ?: item.itemCode} (of ${item.qty})", initial = item.pickedQty,
             onDismiss = { editing = null; viewModel.refocus() },
@@ -338,9 +355,17 @@ private fun PickRow(
 }
 
 @Composable
-private fun BottomActions(list: PickListDto, working: Boolean, onComplete: () -> Unit, onReopen: () -> Unit) {
+private fun BottomActions(list: PickListDto, working: Boolean, onComplete: () -> Unit, onReopen: () -> Unit,
+                          markingReady: Boolean, orderReady: Boolean, onMarkReady: () -> Unit) {
     Surface(color = Color.White, shadowElevation = 6.dp) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Wholesale order lists: the Wholesale Manager's Mark Ready, right where the order was picked.
+            if (list.source == PickListSource.WHOLESALE && !list.sourceRef.isNullOrBlank() && !orderReady) {
+                OutlinedButton(onClick = onMarkReady, enabled = !markingReady, shape = FieldShape, modifier = Modifier.fillMaxWidth().height(44.dp)) {
+                    if (markingReady) CircularProgressIndicator(color = LbActive, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    else Text("Mark order #${list.sourceRef.trim().removePrefix("#")} ready", color = LbText)
+                }
+            }
             if (list.isCompleted) {
                 OutlinedButton(onClick = onReopen, enabled = !working, shape = FieldShape, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text("Reopen pick list", color = LbText)

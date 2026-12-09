@@ -14,6 +14,10 @@ android {
         targetSdk = 35
         versionCode = 15
         versionName = "1.7.1"
+        // Sent as X-Lark-Environment: the devices talk to the dev server for quick turnarounds but must
+        // see the store's real wholesale orders. A PROD server ignores it. -PlbEnvironment=TEST for test data.
+        val larkEnvironment = (project.findProperty("lbEnvironment") as String?) ?: "PROD"
+        buildConfigField("String", "LARK_ENVIRONMENT", "\"$larkEnvironment\"")
     }
 
     buildTypes {

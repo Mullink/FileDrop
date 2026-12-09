@@ -29,6 +29,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.mutableStateOf
@@ -92,10 +96,11 @@ private val currency = NumberFormat.getCurrencyInstance(Locale.US)
 /**
  * Full-screen "item not found" flow for any scanning screen. Shown while [barcode] is non-null;
  * calls [onResolved] with the barcode once it has been linked to an item or a new item created,
- * so the caller can simply re-run its own lookup.
+ * so the caller can simply re-run its own lookup - or open the item directly by the ItemId passed
+ * along when the server returned it (a re-lookup can trail the save).
  */
 @Composable
-fun UnknownBarcodeFlow(barcode: String?, onDismiss: () -> Unit, onResolved: (barcode: String, note: String?) -> Unit,
+fun UnknownBarcodeFlow(barcode: String?, onDismiss: () -> Unit, onResolved: (barcode: String, note: String?, itemId: String?) -> Unit,
     /** A different barcode scanned while this screen is up: close it and search that one instead. */
     onScanAnother: ((String) -> Unit)? = null) {
     if (barcode == null) return
@@ -108,9 +113,11 @@ fun UnknownBarcodeFlow(barcode: String?, onDismiss: () -> Unit, onResolved: (bar
 
     LaunchedEffect(barcode) { viewModel.start(barcode) }
     LaunchedEffect(state.resolvedBarcode) {
-        state.resolvedBarcode?.let { val note = state.linkNote; viewModel.reset(); onResolved(it, note) }
+        state.resolvedBarcode?.let { val note = state.linkNote; val itemId = state.resolvedItemId; viewModel.reset(); onResolved(it, note, itemId) }
     }
     val close = { viewModel.reset(); onDismiss() }
+    // View only (admin PIN not entered): show what the barcode is, but no linking or creating.
+    val canEdit = com.liquorbee.mobile.auth.rememberCanEditItems()
 
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Scaffold(
@@ -130,7 +137,8 @@ fun UnknownBarcodeFlow(barcode: String?, onDismiss: () -> Unit, onResolved: (bar
                 Surface(color = Color.White, shadowElevation = 8.dp) {
                     Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(16.dp)) {
                         state.error?.let { Text(it, color = LbBad, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp)) }
-                        Button(
+                        if (!canEdit) Text(com.liquorbee.mobile.auth.VIEW_ONLY_NOTE, color = LbMuted, fontSize = 13.sp)
+                        else Button(
                             onClick = if (state.creating) viewModel::create else viewModel::openCreate,
                             enabled = !state.working && !state.loading,
                             shape = Shape6, modifier = Modifier.fillMaxWidth().height(50.dp),
@@ -148,7 +156,7 @@ fun UnknownBarcodeFlow(barcode: String?, onDismiss: () -> Unit, onResolved: (bar
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (state.creating) CreateForm(state, viewModel) else Options(state, viewModel)
+                if (state.creating && canEdit) CreateForm(state, viewModel) else Options(state, viewModel, canEdit)
             }
             // The dialog is its own window, so the screen behind can't hear the scanner. Listen here
             // (not on the Create form, whose fields are being typed in) and move on to the new scan.
@@ -160,7 +168,7 @@ fun UnknownBarcodeFlow(barcode: String?, onDismiss: () -> Unit, onResolved: (bar
         }
     }
 
-    state.linkOptions?.let { LinkOptionsDialog(it, state, viewModel) }
+    if (canEdit) state.linkOptions?.let { LinkOptionsDialog(it, state, viewModel) }
 }
 
 /**
@@ -175,12 +183,18 @@ private fun LinkOptionsDialog(o: LinkOptions, state: UnknownBarcodeState, viewMo
     AlertDialog(
         onDismissRequest = viewModel::dismissLinkOptions,
         containerColor = Color.White,
-        title = { Text("Link barcode", color = LbText, fontWeight = FontWeight.SemiBold) },
+        title = { Text(if (c.hasRealUpc && o.asExtra) "Add barcode" else "Link barcode", color = LbText, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Link ${state.barcode} to ${c.item.itemName ?: c.item.itemCode}.", color = LbMuted, fontSize = 14.sp)
+                Text("Add ${state.barcode} to ${c.item.itemName ?: c.item.itemCode}.", color = LbMuted, fontSize = 14.sp)
                 if (c.hasRealUpc) {
-                    Text("This replaces its current UPC ${c.item.upc}.", color = LbBad, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    // It already has a barcode: keep it and add this one (both scan as the item), or replace it.
+                    Column(Modifier.selectableGroup()) {
+                        BarcodeChoice("Add as an additional barcode", "Keeps its UPC ${c.item.upc}. Either barcode finds this item.",
+                            selected = o.asExtra, enabled = !state.working) { viewModel.updateLinkOptions(o.copy(asExtra = true)) }
+                        BarcodeChoice("Replace its UPC", "${c.item.upc} is removed from the item.",
+                            selected = !o.asExtra, enabled = !state.working, warn = true) { viewModel.updateLinkOptions(o.copy(asExtra = false)) }
+                    }
                 }
                 if (o.hasUpdates) {
                     HorizontalDivider(color = LbDivider)
@@ -216,10 +230,11 @@ private fun LinkOptionsDialog(o: LinkOptions, state: UnknownBarcodeState, viewMo
                     else Text("Link & update")
                 }
             } else {
+                val replacing = c.hasRealUpc && !o.asExtra
                 Button(onClick = { viewModel.confirmLink(applyUpdates = false) }, enabled = !state.working, shape = Shape6,
-                    colors = ButtonDefaults.buttonColors(containerColor = if (c.hasRealUpc) LbBad else LiquorBeeNavy)) {
+                    colors = ButtonDefaults.buttonColors(containerColor = if (replacing) LbBad else LiquorBeeNavy)) {
                     if (state.working) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                    else Text(if (c.hasRealUpc) "Replace & link" else "Link")
+                    else Text(when { replacing -> "Replace UPC"; c.hasRealUpc -> "Add barcode"; else -> "Link" })
                 }
             }
         },
@@ -235,6 +250,18 @@ private fun LinkOptionsDialog(o: LinkOptions, state: UnknownBarcodeState, viewMo
 }
 
 @Composable
+private fun BarcodeChoice(title: String, detail: String, selected: Boolean, enabled: Boolean, warn: Boolean = false, onSelect: () -> Unit) {
+    Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()
+        .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect).padding(vertical = 4.dp)) {
+        RadioButton(selected = selected, onClick = null, enabled = enabled, modifier = Modifier.padding(top = 2.dp, end = 8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = LbText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(detail, color = if (warn && selected) LbBad else LbMuted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
 private fun UpdateCheck(label: String, current: String, new: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }) {
         Checkbox(checked = checked, onCheckedChange = onChange)
@@ -247,7 +274,8 @@ private fun UpdateCheck(label: String, current: String, new: String?, checked: B
 }
 
 @Composable
-private fun Options(state: UnknownBarcodeState, viewModel: UnknownBarcodeViewModel) {
+private fun Options(state: UnknownBarcodeState, viewModel: UnknownBarcodeViewModel, canEdit: Boolean = true) {
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     Card {
         Text("Barcode", color = LbMuted, fontSize = 12.sp)
         Text(state.barcode, color = LbText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -285,7 +313,7 @@ private fun Options(state: UnknownBarcodeState, viewModel: UnknownBarcodeViewMod
             if (details.isNotEmpty()) Text(details.joinToString("  ·  "), color = LbMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
         }
         if (showDetails) {
-            IdentifiedDetailsDialog(match, state.barcode, canCreate = state.alreadyInPos == null && !state.working,
+            IdentifiedDetailsDialog(match, state.barcode, canCreate = canEdit && state.alreadyInPos == null && !state.working,
                 onCreate = { showDetails = false; viewModel.openCreate() }, onDismiss = { showDetails = false })
         }
     } else if (state.alreadyInPos == null) {
@@ -298,7 +326,7 @@ private fun Options(state: UnknownBarcodeState, viewModel: UnknownBarcodeViewMod
                         CircularProgressIndicator(color = LbActive, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                         Text("  Searching the web for this barcode…", color = LbActive, fontSize = 13.sp)
                     }
-                    Text("This can take up to a minute. You can link or create the item meanwhile.",
+                    Text(if (canEdit) "This can take up to a minute. You can link or create the item meanwhile." else "This can take up to a minute.",
                         color = LbMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                 } else {
                     state.onlineLookupMessage?.let { Text(it, color = LbMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)) }
@@ -311,26 +339,39 @@ private fun Options(state: UnknownBarcodeState, viewModel: UnknownBarcodeViewMod
             } else {
                 // Lookup couldn't be reached at all (server down, or not enabled for this login).
                 Text(ONLINE_LOOKUP_UNAVAILABLE, color = LbBad, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
-                Text("Link it to one of your items below, or create a new item.", color = LbMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                if (canEdit) Text("Link it to one of your items below, or create a new item.", color = LbMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
             }
         }
     }
 
+    if (!canEdit) return
+
     if (state.candidates.isNotEmpty()) {
-        SectionLabel("Is it one of your items? Link this barcode to it:")
+        SectionLabel("Is it one of your items? Add this barcode to it:")
         CandidateList(state.candidates, enabled = !state.working, scannedSize = match?.size, onLink = viewModel::requestLink)
     } else if (match != null) {
         Text("No similar items found in your store.", color = LbMuted, fontSize = 13.sp)
     }
 
-    SectionLabel(if (state.candidates.isEmpty()) "Find one of your items to link:" else "Not listed? Search your items:")
+    SectionLabel(if (state.candidates.isEmpty()) "Add this barcode to one of your items - search for it:" else "Not listed? Search your items:")
     OutlinedTextField(
         value = state.manualQuery, onValueChange = viewModel::onManualQuery,
         placeholder = { Text("Name or SKU", color = LbFaint) },
         leadingIcon = { Icon(Icons.Filled.Search, null, tint = LbMuted) },
-        singleLine = true, shape = Shape6, modifier = Modifier.fillMaxWidth()
+        singleLine = true, shape = Shape6, modifier = Modifier.fillMaxWidth(),
+        // It searches as you type; the keyboard's search key just gets the keyboard out of the way of the results.
+        keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { keyboard?.hide() })
     )
-    if (state.manualResults.isNotEmpty()) CandidateList(state.manualResults, enabled = !state.working, scannedSize = match?.size, onLink = viewModel::requestLink)
+    when {
+        state.manualSearching -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+            Text("Searching your items...", color = LbMuted, fontSize = 13.sp)
+        }
+        state.manualResults.isNotEmpty() -> CandidateList(state.manualResults, enabled = !state.working, scannedSize = match?.size, onLink = viewModel::requestLink)
+        state.manualSearched != null && state.manualSearched == state.manualQuery.trim() ->
+            Text("No items match \"${state.manualSearched}\". Try another name or SKU, or create a new item.", color = LbMuted, fontSize = 13.sp)
+    }
 }
 
 /**
@@ -372,7 +413,7 @@ private fun CandidateList(items: List<LinkCandidate>, enabled: Boolean, scannedS
                 }
                 OutlinedButton(onClick = { onLink(c) }, enabled = enabled, shape = Shape6) {
                     Icon(Icons.Filled.Link, null, modifier = Modifier.size(16.dp), tint = LbActive)
-                    Text(" Link", color = LbActive)
+                    Text(" Add", color = LbActive)
                 }
             }
             if (isOpen) CandidateDetails(c, scannedSize)

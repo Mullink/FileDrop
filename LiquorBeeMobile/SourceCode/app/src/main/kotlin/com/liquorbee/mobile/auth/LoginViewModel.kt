@@ -22,7 +22,9 @@ data class LoginUiState(
 class LoginViewModel(
     private val apiService: ApiService,
     private val tokenStore: TokenStore,
-    private val onLoggedIn: () -> Unit
+    private val onLoggedIn: () -> Unit,
+    /** Records the admin PIN outcome: (store has a PIN, PIN entered). */
+    private val onAdminAccess: (pinRequired: Boolean, unlocked: Boolean) -> Unit = { _, _ -> }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -81,8 +83,25 @@ class LoginViewModel(
                         } else {
                             tokenStore.clearRememberedCredentials()
                         }
-                        _uiState.value = _uiState.value.copy(isLoading = false)
-                        onLoggedIn()
+                        // Does this store have a mobile admin PIN? A server without the check (404)
+                        // has no PIN, so the app keeps full access as before.
+                        val pinCheck = apiService.getMobileAdminPinRequired()
+                        val pinRequired = when {
+                            pinCheck.isSuccessful -> pinCheck.body() == true
+                            pinCheck.code() == 404 -> false
+                            else -> null
+                        }
+                        if (pinRequired == null) {
+                            tokenStore.clear()
+                            setError("Couldn't check your store's access. Please try again.")
+                        } else {
+                            // The store login always starts view-only when the store has an admin PIN;
+                            // Admin Login in Home's profile menu unlocks item changes, and Exit Admin
+                            // locks them again without logging out of the store.
+                            onAdminAccess(pinRequired, false)
+                            _uiState.value = _uiState.value.copy(isLoading = false)
+                            onLoggedIn()
+                        }
                     }
                 } else {
                     // The backend returns the real reason (e.g. a suspended-account billing
@@ -95,8 +114,12 @@ class LoginViewModel(
                     )
                 }
             } catch (e: IOException) {
+                // Also drops a token saved before the admin PIN check failed, so a half-finished login
+                // never comes back as a full-access session on the next launch.
+                tokenStore.clear()
                 setError("Couldn't reach the server. Check your connection and try again.")
             } catch (e: Exception) {
+                tokenStore.clear()
                 setError("Something went wrong. Please try again.")
             }
         }

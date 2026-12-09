@@ -45,6 +45,14 @@ interface ApiService {
     @GET("Login/GetHideSalesDashOnMobile")
     suspend fun getHideSalesDashOnMobile(): Response<Boolean>
 
+    /** Whether the store has a mobile admin PIN (asked for at login). 404 on servers without it. */
+    @GET("Login/GetMobileAdminPinRequired")
+    suspend fun getMobileAdminPinRequired(): Response<Boolean>
+
+    /** True = PIN correct (full access), false = wrong PIN; 400 with a message while locked out. */
+    @POST("Login/VerifyMobileAdminPin")
+    suspend fun verifyMobileAdminPin(@Body request: MobileAdminPinRequest): Response<Boolean>
+
     @GET("Login/GetCurrentCustomerId")
     suspend fun getCurrentCustomerId(): Response<Int>
 
@@ -66,6 +74,14 @@ interface ApiService {
     // Active case items' barcodes; a case scan adds a case's worth of its bottle item.
     @GET("Products/GetCaseBarcodes")
     suspend fun getCaseBarcodes(): Response<List<CaseBarcodeDto>>
+
+    /** Bottle items' additional barcodes (one row each). 404 on servers without them. */
+    @GET("Products/GetAdditionalUpcs")
+    suspend fun getAdditionalUpcs(): Response<List<ItemBarcodeDto>>
+
+    /** The store's whole item list, bottles and cases. 404 on servers without it. */
+    @GET("Products/GetStoreCatalog")
+    suspend fun getStoreCatalog(): Response<List<StoreCatalogItemDto>>
 
     @GET("Products/LookupPriceCheckItemByUpc")
     suspend fun lookupPriceCheckItemByUpc(@Query("upc") upc: String): Response<List<PriceCheckItemDto>>
@@ -190,6 +206,18 @@ interface ApiService {
     @GET("SubCustomers/GetManagementOrderDetail")
     suspend fun getWholesaleOrderDetail(@Query("orderId") orderId: String): Response<WholesaleOrderDto>
 
+    // ---- Wholesale Manager order actions (same endpoints as the web page) ----
+    @retrofit2.http.PATCH("SubCustomers/PatchManagementOrder")
+    suspend fun patchWholesaleOrder(@retrofit2.http.Body body: PatchWholesaleOrderDto): Response<okhttp3.ResponseBody>
+
+    /** 200 marked ready; 502 the POS terminal refused it (nothing changed); 422 not possible. */
+    @retrofit2.http.PATCH("SubCustomers/MarkManagementOrderPicked")
+    suspend fun markWholesaleOrderReady(@Query("orderId") orderId: String): Response<okhttp3.ResponseBody>
+
+    /** Deletes the order on the POS, then here. */
+    @retrofit2.http.DELETE("SubCustomers/DeleteManagementOrder")
+    suspend fun deleteWholesaleOrder(@Query("orderId") orderId: String): Response<okhttp3.ResponseBody>
+
     @GET("SubCustomers/GetManagementView")
     suspend fun getManagementView(@Query("radiusMiles") radiusMiles: Int = 50): Response<SubCustomerManagementDto>
 
@@ -261,6 +289,10 @@ interface ApiService {
     // General / Full stores only (403 elsewhere).
     @GET("Products/GetGeneralMarkupItems")
     suspend fun getGeneralMarkupItems(): Response<List<PricingItemDto>>
+
+    // 80/20 Rule: the items bringing in 80% of revenue over the lookback, with their revenue rank.
+    @GET("Products/GetTop20PercentItemRanks")
+    suspend fun getTop20PercentItemRanks(@retrofit2.http.Query("lookbackDays") lookbackDays: Int = 90): Response<List<Top20RankDto>>
 
     @GET("Products/GetShelfReview/{lookbackDays}/{onlyReceivedRecently}")
     suspend fun getShelfReview(@Path("lookbackDays") lookbackDays: Int, @Path("onlyReceivedRecently") onlyReceivedRecently: Boolean): Response<List<ShelfReviewItemDto>>

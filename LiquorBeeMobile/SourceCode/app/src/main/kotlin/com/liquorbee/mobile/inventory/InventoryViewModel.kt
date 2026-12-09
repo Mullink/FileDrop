@@ -153,7 +153,13 @@ data class InventoryUiState(
 
 class InventoryViewModel(
     private val apiService: ApiService,
-    appContext: Context
+    appContext: Context,
+    /**
+     * False when view only (the store's admin PIN wasn't entered): counts can still be taken and sent
+     * for review, but nothing that changes items - no zero-out, no new items, no finalizing a review
+     * or pushing quantities to the POS.
+     */
+    private val canEditItems: () -> Boolean = { true }
 ) : ViewModel() {
 
     private val prefs = appContext.getSharedPreferences("inventory_prefs", Context.MODE_PRIVATE)
@@ -244,7 +250,7 @@ class InventoryViewModel(
         _uiState.value = state.copy(sessionCreating = true)
         viewModelScope.launch {
             try {
-                val response = apiService.createInventorySession(state.zeroOutCurrentQty, state.addedByName)
+                val response = apiService.createInventorySession(state.zeroOutCurrentQty && canEditItems(), state.addedByName)
                 val sessionId = response.body()
                 if (response.isSuccessful && sessionId != null) {
                     _uiState.value = _uiState.value.copy(sessionCreating = false)
@@ -305,7 +311,7 @@ class InventoryViewModel(
     }
 
     fun onZeroOutChanged(value: Boolean) {
-        _uiState.value = _uiState.value.copy(zeroOutCurrentQty = value)
+        _uiState.value = _uiState.value.copy(zeroOutCurrentQty = value && canEditItems())
     }
 
     fun backToSessions() {
@@ -349,7 +355,7 @@ class InventoryViewModel(
                 createdBy = state.addedByName
             )
             try {
-                val response = apiService.createCategorySession(state.zeroOutCurrentQty, request)
+                val response = apiService.createCategorySession(state.zeroOutCurrentQty && canEditItems(), request)
                 val sessionId = response.body()
                 if (response.isSuccessful && sessionId != null) {
                     _uiState.value = _uiState.value.copy(sessionCreating = false)
@@ -482,9 +488,10 @@ class InventoryViewModel(
             } else {
                 openCaptureSession(session.sessionId)
             }
-            "UNDER REVIEW" -> openReview(session.sessionId, readOnly = false)
+            "UNDER REVIEW" -> openReview(session.sessionId, readOnly = !canEditItems())
             "COMPLETED" -> openReview(session.sessionId, readOnly = true)
-            "PENDING SUBMISSION" -> openReview(session.sessionId, readOnly = true, pendingSubmission = true)
+            // View only: show the counts, without the button that pushes them to the POS.
+            "PENDING SUBMISSION" -> openReview(session.sessionId, readOnly = true, pendingSubmission = canEditItems())
             else -> _uiState.value = _uiState.value.copy(message = "This session (${session.status}) can't be opened here.")
         }
     }
@@ -630,6 +637,10 @@ class InventoryViewModel(
     }
 
     fun openCreateNewItemDialog(prefillUpc: String = "") {
+        if (!canEditItems()) {
+            _uiState.value = _uiState.value.copy(message = "Item not found. Creating items needs the admin PIN.")
+            return
+        }
         _uiState.value = _uiState.value.copy(
             showCreateNewItemDialog = true,
             newItemName = "",
@@ -655,6 +666,7 @@ class InventoryViewModel(
     }
 
     fun submitNewItem() {
+        if (!canEditItems()) return
         val state = _uiState.value
         val sessionId = state.captureSessionId ?: return
         if (state.newItemName.isBlank()) {
@@ -790,6 +802,7 @@ class InventoryViewModel(
     }
 
     fun confirmFinalizeReview() {
+        if (!canEditItems()) return
         val state = _uiState.value
         val changed = state.reviewItems.filter { it.finalQty != it.originalFinalQty }
 
@@ -826,6 +839,7 @@ class InventoryViewModel(
     }
 
     fun confirmCompleteSession() {
+        if (!canEditItems()) return
         val sessionId = _uiState.value.reviewSessionId
         _uiState.value = _uiState.value.copy(reviewSubmitting = true)
         viewModelScope.launch {

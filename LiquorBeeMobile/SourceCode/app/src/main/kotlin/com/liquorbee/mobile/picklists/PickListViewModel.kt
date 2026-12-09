@@ -11,6 +11,7 @@ import com.liquorbee.mobile.core.network.PickItemRequest
 import com.liquorbee.mobile.core.network.PickListDto
 import com.liquorbee.mobile.core.network.PickListItemDto
 import com.liquorbee.mobile.core.network.PickListSource
+import com.liquorbee.mobile.core.network.WholesaleOrderDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,7 +38,11 @@ data class PickListUiState(
     val emailTo: String = "",
     val emailNote: String = "",
     val emailSending: Boolean = false,
-    val emailError: String? = null
+    val emailError: String? = null,
+    // ---- Wholesale pick lists: mark the order ready (Wholesale Manager's Mark Ready) ----
+    val markReadyPrompt: Boolean = false,
+    val markingReady: Boolean = false,
+    val orderMarkedReady: Boolean = false
 ) {
     val visibleItems: List<PickListItemDto>
         get() {
@@ -66,7 +71,13 @@ class PickListViewModel(
     private val restockRepository: RestockRepository,
     private val listId: Int,
     /** Remembers the last recipient so the next email is one tap. */
-    private val prefs: android.content.SharedPreferences? = null
+    private val prefs: android.content.SharedPreferences? = null,
+    /** An order was marked ready here: open wholesale order lists reload. */
+    private val onOrdersChanged: () -> Unit = {},
+    /** The POS order id this device saw for an order number (placed, opened or listed here). */
+    private val orderIdFor: (String) -> String? = { null },
+    /** Marked ready here: order lists show it Ready before the server's list catches up. */
+    private val noteOrderReady: (String) -> Unit = {}
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(PickListUiState())
     val uiState: StateFlow<PickListUiState> = _uiState.asStateFlow()
@@ -171,7 +182,58 @@ class PickListViewModel(
 
     // ---- Whole list ----
 
-    fun complete() = listAction { id -> api.completePickList(id).also { if (!it.isSuccessful) error(failure(it.code())) } ; "Pick list completed" }
+    fun complete() = listAction { id ->
+        api.completePickList(id).also { if (!it.isSuccessful) error(failure(it.code())) }
+        // A wholesale order's list is picked: offer to mark the order ready, as the Wholesale Manager does.
+        if (_uiState.value.list?.source == PickListSource.WHOLESALE && !_uiState.value.orderMarkedReady)
+            _uiState.value = _uiState.value.copy(markReadyPrompt = true)
+        "Pick list completed"
+    }
+
+    fun dismissMarkReady() { _uiState.value = _uiState.value.copy(markReadyPrompt = false) }
+
+    /** Wholesale pick lists carry the order number as sourceRef; marks that order ready on the POS. */
+    fun markOrderReady() {
+        val list = _uiState.value.list ?: return
+        if (list.source != PickListSource.WHOLESALE || _uiState.value.markingReady) return
+        val ref = list.sourceRef?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() }
+        if (ref == null) { _uiState.value = _uiState.value.copy(markReadyPrompt = false); say("This pick list isn't linked to an order.", true); return }
+        _uiState.value = _uiState.value.copy(markingReady = true)
+        viewModelScope.launch {
+            try {
+                val order = findOrder(ref) ?: error("Couldn't find order #$ref. Open it from Wholesale → Orders to mark it ready.")
+                when {
+                    order.orderStatus == 2 -> say("Order #$ref is already ready.", false)
+                    order.isClosed -> say("Order #$ref is already closed.", false)
+                    else -> {
+                        val response = api.markWholesaleOrderReady(order.orderId!!)
+                        when {
+                            response.isSuccessful -> { noteOrderReady(order.orderId!!); onOrdersChanged(); say("✓ Order #$ref marked ready", false) }
+                            response.code() == 502 -> error(com.liquorbee.mobile.wholesale.POS_REJECTED_READY)
+                            else -> error("Could not mark order #$ref ready. Refresh to check its status, then retry.")
+                        }
+                    }
+                }
+                _uiState.value = _uiState.value.copy(markingReady = false, markReadyPrompt = false, orderMarkedReady = true)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(markingReady = false, markReadyPrompt = false)
+                say(e.message ?: "Could not mark the order ready.", true)
+            }
+        }
+    }
+
+    /**
+     * The server's last synced order list first (instant, and it knows the status), then the id this
+     * device remembers (status unknown - the POS refuses an order that can't be marked ready), and only
+     * then the live list, briefly: right after an order is placed that list can take minutes.
+     */
+    private suspend fun findOrder(ref: String): WholesaleOrderDto? {
+        fun List<WholesaleOrderDto>.match() = firstOrNull { !it.orderId.isNullOrBlank() && (it.orderNumber == ref || it.referenceNumber == ref || it.orderId == ref) }
+        runCatching { api.getWholesaleOrders(cached = true).body()?.match() }.getOrNull()?.let { return it }
+        orderIdFor(ref)?.let { return WholesaleOrderDto(orderId = it, orderNumber = ref) }
+        return kotlinx.coroutines.withTimeoutOrNull(LIVE_LOOKUP_MS) { api.getWholesaleOrders().body()?.match() }
+    }
     fun reopen() = listAction { id -> api.reopenPickList(id).also { if (!it.isSuccessful) error(failure(it.code())) } ; "Pick list reopened" }
 
     private fun listAction(block: suspend (Int) -> String) {
@@ -228,7 +290,10 @@ class PickListViewModel(
         }
     }
 
-    private companion object { const val KEY_LAST_EMAIL = "pick_list_last_email" }
+    private companion object {
+        const val KEY_LAST_EMAIL = "pick_list_last_email"
+        const val LIVE_LOOKUP_MS = 20_000L
+    }
 
     private fun say(text: String, isError: Boolean) { _uiState.value = _uiState.value.copy(message = PickMessage(text, isError)) }
     private fun name(item: PickListItemDto) = item.itemName ?: item.itemCode

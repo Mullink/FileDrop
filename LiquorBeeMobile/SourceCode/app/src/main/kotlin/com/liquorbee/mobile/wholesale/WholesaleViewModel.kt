@@ -21,6 +21,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import retrofit2.Response
+import com.liquorbee.mobile.carts.OrderLine
+import com.liquorbee.mobile.core.network.SubCustomerCatalogItemDto
+import kotlinx.coroutines.delay
 
 enum class WholesaleTab { Cart, Orders }
 
@@ -35,6 +38,10 @@ enum class OrderFilter(val label: String) {
         All -> true
     }
 }
+
+/** Now in UTC, the same format the server sends order dates in. */
+internal fun utcNowString(): String = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+    .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date())
 
 /** Today on this phone, yyyy-MM-dd. */
 internal fun todayKey(): String = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
@@ -71,9 +78,15 @@ data class WholesaleUiState(
     val ordersLoading: Boolean = false,
     val ordersLoaded: Boolean = false,
     val ordersError: String? = null,
-    val filter: OrderFilter = OrderFilter.Today
+    val filter: OrderFilter = OrderFilter.Today,
+    // ---- Cart search / hardware scan ----
+    val query: String = "",
+    val searching: Boolean = false,
+    val results: List<SubCustomerCatalogItemDto> = emptyList(),
+    val searchMessage: SearchMessage? = null,
+    /** Bumped to put focus back in the search field (keyboard hidden) so the next scan lands there. */
+    val focusToken: Int = 0
 ) {
-    val filteredOrders: List<WholesaleOrderDto> get() { val today = todayKey(); return orders.filter { filter.matches(it, today) } }
 }
 
 /** Wholesale: build an order for the General Customer or a linked account, and see the store's orders. */
@@ -91,9 +104,14 @@ class WholesaleViewModel(
         // Orders paint from the list saved on this device (no network), then refresh in the
         // background while the Cart tab is showing, so the Orders tab is ready when opened.
         access.savedOrders()?.let { saved ->
-            _uiState.value = _uiState.value.copy(orders = saved, ordersLoaded = true)
+            _uiState.value = _uiState.value.copy(orders = access.applyLocalChanges(saved), ordersLoaded = true)
         }
         loadOrders()
+        // An order changed on its own screen or from a pick list: refresh (the first value is the current one).
+        viewModelScope.launch {
+            var seen = access.ordersChanged.value
+            access.ordersChanged.collect { if (it != seen) { seen = it; loadOrders() } }
+        }
     }
 
     fun selectTab(tab: WholesaleTab) {
@@ -121,6 +139,61 @@ class WholesaleViewModel(
     fun chooseAccount(account: WholesaleAccount) {
         cartStore.setDefaultAccount(account)
         _uiState.value = _uiState.value.copy(accountPickerOpen = false)
+    }
+
+    // ---- search and scan: the same matching as the Scan screen, adding straight to this cart ----
+
+    private val itemSearch = CatalogItemSearch(catalogRepository)
+    private var searchJob: Job? = null
+
+    /** Scanners type into the focused field; once typing pauses an exact barcode adds the item, anything else lists matches. */
+    fun onQuery(value: String) {
+        searchJob?.cancel()
+        _uiState.value = _uiState.value.copy(query = value, searching = value.isNotBlank(), searchMessage = null,
+            results = if (value.isBlank()) emptyList() else _uiState.value.results)
+        if (value.isBlank()) return
+        searchJob = viewModelScope.launch { delay(250); runSearch(value, fromEnter = false) }
+    }
+
+    fun onSearchSubmit() {
+        val value = _uiState.value.query
+        if (value.isBlank()) return
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch { runSearch(value, fromEnter = true) }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _uiState.value = _uiState.value.copy(query = "", searching = false, results = emptyList(), searchMessage = null,
+            focusToken = _uiState.value.focusToken + 1)
+    }
+
+    fun addResult(item: SubCustomerCatalogItemDto) {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch { add(item, 1) }
+    }
+
+    private suspend fun runSearch(raw: String, fromEnter: Boolean) {
+        when (val outcome = itemSearch.search(raw, fromEnter)) {
+            is CatalogItemSearch.Outcome.Add -> add(outcome.item, outcome.qty)
+            is CatalogItemSearch.Outcome.Pick -> _uiState.value = _uiState.value.copy(searching = false, results = outcome.items,
+                searchMessage = outcome.message)
+        }
+    }
+
+    private suspend fun add(item: SubCustomerCatalogItemDto, qty: Int) {
+        val code = item.itemCode ?: return
+        val account = cartStore.state.value.currentAccount
+        val current = cartStore.state.value.wholesaleQty(account.key, code)
+        val target = (current + qty).coerceAtMost(MAX_LINE_QTY)
+        val message = try {
+            if (current > 0) cartStore.setWholesaleQty(account.key, code, target)
+            else cartStore.addWholesale(account, OrderLine(code, item.itemName, item.upc, catalogRepository.priceFor(account, item), target))
+            SearchMessage("✓ ${item.itemName ?: code} · $target in cart", false)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { SearchMessage(e.message ?: "Could not add to the wholesale cart.", true) }
+        _uiState.value = _uiState.value.copy(query = "", searching = false, results = emptyList(), searchMessage = message,
+            focusToken = _uiState.value.focusToken + 1)
     }
 
     // ---- cart ----
@@ -155,6 +228,16 @@ class WholesaleViewModel(
                 val placed = response.body()
                 val label = placed?.orderNumber?.takeIf { it.isNotBlank() } ?: placed?.orderId
                 cartStore.clearWholesale(account.key)
+                // Show the order in Orders right away; the POS order feed can take a while to list it.
+                placed?.orderId?.takeIf { it.isNotBlank() }?.let { id ->
+                    access.rememberOrderIds(listOf(WholesaleOrderDto(orderId = id, orderNumber = placed.orderNumber)))
+                    justPlaced[id] = WholesaleOrderDto(
+                        orderId = id, orderNumber = placed.orderNumber, orderStatus = 1,
+                        total = cart.lines.sumOf { it.unitPrice * it.qty }, balance = cart.lines.sumOf { it.unitPrice * it.qty },
+                        customerName = account.label, notes = notes,
+                        createdDate = placed.createdDate?.takeIf { parseOrderDate(it) != null } ?: utcNowString())
+                    _uiState.value = _uiState.value.copy(orders = withJustPlaced(_uiState.value.orders), ordersLoaded = true)
+                }
                 // The order is already placed; a pick-list failure must not look like the order failed.
                 val pickNote = if (!_uiState.value.buildPickList) "" else try {
                     val created = api.createPickList(CreatePickListRequest(
@@ -177,6 +260,15 @@ class WholesaleViewModel(
 
     private var ordersJob: Job? = null
 
+    /** Orders placed here this session, kept on the list until the server's list includes them. */
+    private val justPlaced = linkedMapOf<String, WholesaleOrderDto>()
+
+    private fun withJustPlaced(orders: List<WholesaleOrderDto>): List<WholesaleOrderDto> {
+        val listed = orders.mapNotNull { it.orderId }.toSet()
+        justPlaced.keys.retainAll { it !in listed }
+        return access.applyLocalChanges(orders + justPlaced.values).sortedByDescending { it.createdDate.orEmpty() }
+    }
+
     /**
      * Three steps, each replacing the last: the list saved on this device (instant, set in init),
      * the server's last synced list (no POS round trip), then the live POS list, which can take a while.
@@ -192,13 +284,13 @@ class WholesaleViewModel(
                     // Stored rows carry no POS balance; keep a known one until the live list lands.
                     val known = _uiState.value.orders.associateBy { it.orderId }
                     val merged = rows.map { r -> known[r.orderId]?.takeIf { r.balance == 0.0 }?.let { r.copy(balance = it.balance) } ?: r }
-                    _uiState.value = _uiState.value.copy(orders = merged.sortedByDescending { it.createdDate.orEmpty() }, ordersLoaded = true)
+                    _uiState.value = _uiState.value.copy(orders = withJustPlaced(merged), ordersLoaded = true)
                 }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { }
             try {
                 val response = api.getWholesaleOrders()
                 if (!response.isSuccessful) error(response.failureMessage("Could not load orders"))
-                val orders = response.body().orEmpty().sortedByDescending { it.createdDate.orEmpty() }
+                val orders = withJustPlaced(response.body().orEmpty())
                 _uiState.value = _uiState.value.copy(orders = orders, ordersLoading = false, ordersLoaded = true)
                 access.saveOrders(orders)
             } catch (e: CancellationException) { throw e }
@@ -220,3 +312,5 @@ internal fun Response<*>.failureMessage(fallback: String): String {
     val body = runCatching { errorBody()?.string()?.trim()?.take(300) }.getOrNull()
     return if (!body.isNullOrBlank() && !body.startsWith("<")) body else "$fallback. Try again."
 }
+
+private const val MAX_LINE_QTY = 99999

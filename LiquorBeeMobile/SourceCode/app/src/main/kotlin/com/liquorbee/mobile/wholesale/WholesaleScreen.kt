@@ -70,6 +70,12 @@ import com.liquorbee.mobile.core.ui.LiquorBeeNavy
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import com.liquorbee.mobile.carts.ScanSearchField
+import com.liquorbee.mobile.core.network.SubCustomerCatalogItemDto
 
 @Composable
 fun WholesaleScreen(
@@ -77,6 +83,8 @@ fun WholesaleScreen(
     onBack: () -> Unit,
     onOpenScan: () -> Unit,
     onOpenOrder: (orderId: String) -> Unit,
+    /** A scan on the Orders tab (no search box there) opens Scan, as on other screens. */
+    onScanElsewhere: (String) -> Unit = {},
     initialTab: WholesaleTab? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -112,7 +120,7 @@ fun WholesaleScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (uiState.tab) {
-                WholesaleTab.Cart -> CartTab(account, lines, carts.wholesale.filter { !it.account.isGeneral || it.lines.isNotEmpty() }
+                WholesaleTab.Cart -> CartTab(uiState, account, lines, carts.wholesale.filter { !it.account.isGeneral || it.lines.isNotEmpty() }
                     .filter { it.lines.isNotEmpty() && it.account.key != account.key }.map { it.account to it.lines.size },
                     viewModel, onOpenScan)
                 WholesaleTab.Orders -> OrdersTab(uiState, viewModel, onOpenOrder)
@@ -120,6 +128,7 @@ fun WholesaleScreen(
         }
     }
 
+    if (uiState.tab == WholesaleTab.Orders) com.liquorbee.mobile.core.ui.ScanCapture(key = "wholesale-orders", onScan = onScanElsewhere)
     if (uiState.accountPickerOpen) AccountPicker(uiState, carts.wholesale.associate { it.account.key to it.lines.size }, account, viewModel)
     if (uiState.confirmSubmit) SubmitDialog(uiState, account, lines, cart?.total ?: 0.0, viewModel)
     if (uiState.confirmClear) AlertDialog(
@@ -133,13 +142,34 @@ fun WholesaleScreen(
 
 @Composable
 private fun CartTab(
+    uiState: WholesaleUiState,
     account: WholesaleAccount,
     lines: List<OrderLine>,
     otherCarts: List<Pair<WholesaleAccount, Int>>,
     viewModel: WholesaleViewModel,
     onOpenScan: () -> Unit
 ) {
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Keep the field focused (keyboard hidden) so the hardware scanner adds items directly, as on Pick Lists.
+    LaunchedEffect(uiState.focusToken) {
+        kotlinx.coroutines.delay(150) // the field must be laid out first, or the request is lost
+        runCatching { focus.requestFocus() }
+        keyboard?.hide()
+        kotlinx.coroutines.delay(200)
+        keyboard?.hide()
+    }
+    // Outside the list: a list row can be rebuilt while focused, which drops what the scanner types.
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+            ScanSearchField(value = uiState.query, loading = uiState.searching, onValueChange = viewModel::onQuery,
+                onSubmit = viewModel::onSearchSubmit, onClear = viewModel::clearSearch, modifier = Modifier.focusRequester(focus))
+            uiState.searchMessage?.let { msg ->
+                Text(msg.text, color = if (msg.isError) LbBad else LbGood, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+            }
+        }
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
         item {
             LbPanel(padding = PaddingValues(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -150,6 +180,12 @@ private fun CartTab(
                     TextButton(onClick = viewModel::openAccountPicker) { Text("Change", color = LbActive) }
                 }
             }
+        }
+        if (uiState.results.isNotEmpty()) {
+            items(uiState.results, key = { "r:" + it.itemCode + ":" + it.upc }) { item ->
+                SearchResultRow(item, inCart = lines.firstOrNull { it.itemCode == item.itemCode }?.qty ?: 0) { viewModel.addResult(item) }
+            }
+            item { HorizontalDivider(color = LbBorder, modifier = Modifier.padding(vertical = 4.dp)) }
         }
         if (otherCarts.isNotEmpty()) item {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -162,9 +198,7 @@ private fun CartTab(
         }
         if (lines.isEmpty()) item {
             Box(Modifier.fillMaxWidth().heightIn(min = 320.dp)) {
-                LbEmpty("No items for ${account.label}", "Scan items and tap Wholesale to add them.") {
-                    LbPrimaryButton("Scan items", onClick = onOpenScan)
-                }
+                LbEmpty("No items for ${account.label}", "Scan a barcode or search above to add items.")
             }
         } else items(lines, key = { it.itemCode }) { line ->
             LineRow(
@@ -173,6 +207,24 @@ private fun CartTab(
                 qty = line.qty, trailing = money(line.lineTotal),
                 onQty = { viewModel.setQty(line.itemCode, it) }
             )
+        }
+    }
+    }
+}
+
+/** A search match: tap to add one to the cart. */
+@Composable
+internal fun SearchResultRow(item: SubCustomerCatalogItemDto, inCart: Int, onAdd: () -> Unit) {
+    LbPanel(padding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onAdd)) {
+            Column(Modifier.weight(1f)) {
+                Text(item.itemName ?: item.itemCode.orEmpty(), color = LbText, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(item.itemCode, item.upc?.takeIf { it.isNotBlank() }, if (inCart > 0) "$inCart in cart" else null)
+                    .joinToString("  ·  "), color = LbFaint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(money(item.retailPrice), color = LbGood, fontSize = 14.sp, fontWeight = FontWeight.Medium, style = TabularNumbers,
+                modifier = Modifier.padding(start = 8.dp))
         }
     }
 }
@@ -211,11 +263,21 @@ internal fun LineRow(
 
 @Composable
 private fun OrdersTab(uiState: WholesaleUiState, viewModel: WholesaleViewModel, onOpenOrder: (String) -> Unit) {
+    // Each order's local day is parsed once per list, not per filter on every redraw (that froze the screen).
+    val days = androidx.compose.runtime.remember(uiState.orders) { uiState.orders.map { orderLocalDay(it.createdDate) } }
+    val today = todayKey()
+    fun OrderFilter.has(i: Int, o: WholesaleOrderDto) = if (this == OrderFilter.Today) days[i] == today else matches(o, today)
+    val counts = androidx.compose.runtime.remember(uiState.orders, today) {
+        OrderFilter.entries.associateWith { f -> uiState.orders.indices.count { i -> f.has(i, uiState.orders[i]) } }
+    }
+    val shown = androidx.compose.runtime.remember(uiState.orders, uiState.filter, today) {
+        uiState.orders.filterIndexed { i, o -> uiState.filter.has(i, o) }
+    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OrderFilter.entries.forEach { f ->
-                val n = uiState.orders.count { o -> f.matches(o) }
+                val n = counts[f] ?: 0
                 FilterChip(selected = uiState.filter == f, onClick = { viewModel.setFilter(f) },
                     label = { Text(if (uiState.ordersLoaded) "${f.label} ($n)" else f.label) },
                     colors = FilterChipDefaults.filterChipColors(selectedContainerColor = LiquorBeeNavy, selectedLabelColor = Color.White, containerColor = Color.White))
@@ -229,11 +291,11 @@ private fun OrdersTab(uiState: WholesaleUiState, viewModel: WholesaleViewModel, 
             uiState.ordersError != null && !uiState.ordersLoaded -> LbEmpty("Couldn't load orders", uiState.ordersError) {
                 LbSecondaryButton("Try again", onClick = viewModel::loadOrders)
             }
-            uiState.filteredOrders.isEmpty() -> LbEmpty(
+            shown.isEmpty() -> LbEmpty(
                 if (uiState.filter == OrderFilter.Today) "No orders today" else "No ${uiState.filter.label.lowercase()} orders",
                 if (uiState.filter == OrderFilter.Today || uiState.filter == OrderFilter.Open) "Orders you place show up here." else null)
             else -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(uiState.filteredOrders, key = { it.orderId ?: it.label }) { order ->
+                items(shown, key = { it.orderId ?: it.label }) { order ->
                     OrderRow(order, onClick = { order.orderId?.let(onOpenOrder) })
                 }
             }

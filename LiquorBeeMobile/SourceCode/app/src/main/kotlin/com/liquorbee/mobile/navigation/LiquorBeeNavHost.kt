@@ -63,6 +63,7 @@ private const val ROUTE_WHOLESALE = "wholesale"
 private const val ROUTE_WHOLESALE_ORDER = "wholesale-order/{orderId}"
 private const val ROUTE_LB_CART = "lb-cart"
 private const val ROUTE_PICK_LISTS = "pick-lists"
+private const val ROUTE_STORE_CATALOG = "store-catalog"
 private const val ROUTE_PICK_LIST = "pick-list/{id}"
 private const val ROUTE_PLACEHOLDER = "placeholder/{tool}"
 private const val PENDING_SCAN = "pendingScan"
@@ -124,7 +125,8 @@ fun LiquorBeeNavHost(app: LiquorBeeApplication) {
     // Check, Label Printing, Inventory and Scan Invoice.
     val currentEntry by navController.currentBackStackEntryAsState()
     val route = currentEntry?.destination?.route
-    val routesScans = route != null && (route == ROUTE_HOME || route == ROUTE_WHOLESALE || route == ROUTE_WHOLESALE_ORDER ||
+    // Wholesale and an order place their own capture (their search box takes scans on the cart and while editing).
+    val routesScans = route != null && (route == ROUTE_HOME ||
         route == ROUTE_LB_CART || route == ROUTE_PICK_LISTS || route == ROUTE_PLACEHOLDER)
     val context = androidx.compose.ui.platform.LocalContext.current
     // Item edits mode (the default): a scan from Home opens Price Check, straight to the item's editor.
@@ -167,7 +169,8 @@ fun LiquorBeeNavHost(app: LiquorBeeApplication) {
                     when (route) {
                         // Home's Scan card opens whichever mode was used last (Item edits by default).
                         ROUTE_SCAN -> navController.navigate(if (ScanModePrefs.get(context) == ScanMode.ItemEdits) ROUTE_PRICE_CHECK else ROUTE_SCAN)
-                        ROUTE_PRICE_CHECK, ROUTE_LABEL_PRINTING, ROUTE_INVENTORY, ROUTE_SCAN_INVOICE, ROUTE_WHOLESALE, ROUTE_LB_CART, ROUTE_PICK_LISTS -> navController.navigate(route)
+                        ROUTE_PRICE_CHECK, ROUTE_LABEL_PRINTING, ROUTE_INVENTORY, ROUTE_SCAN_INVOICE, ROUTE_WHOLESALE, ROUTE_LB_CART, ROUTE_PICK_LISTS,
+                        ROUTE_STORE_CATALOG -> navController.navigate(route)
                         else -> if (route.startsWith("$ROUTE_SCAN?")) {
                             if (ScanModePrefs.get(context) == ScanMode.ItemEdits) openItemEdits(Uri.decode(route.substringAfter("q=")))
                             else navController.navigate(route) { launchSingleTop = true }
@@ -277,7 +280,8 @@ fun LiquorBeeNavHost(app: LiquorBeeApplication) {
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
                 onOpenScan = backToScan,
-                onOpenOrder = { id -> navController.navigate("wholesale-order/${Uri.encode(id)}") }
+                onOpenOrder = { id -> navController.navigate("wholesale-order/${Uri.encode(id)}") },
+                onScanElsewhere = openScan
             )
         }
 
@@ -285,15 +289,22 @@ fun LiquorBeeNavHost(app: LiquorBeeApplication) {
             val orderId = backStackEntry.arguments?.getString("orderId").orEmpty()
             val viewModel: WholesaleOrderViewModel = viewModel(key = "wholesale-order-$orderId", factory = object : androidx.lifecycle.ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
-                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = WholesaleOrderViewModel(app.apiService, app.catalogRepository, orderId) as T
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = WholesaleOrderViewModel(app.apiService, app.catalogRepository, app.wholesaleAccess, orderId) as T
             })
             WholesaleOrderScreen(viewModel = viewModel, onBack = { navController.popBackStack() },
-                onOpenPickList = { id -> navController.navigate("pick-list/$id") })
+                onOpenPickList = { id -> navController.navigate("pick-list/$id") }, onScanElsewhere = openScan)
         }
 
         composable(ROUTE_LB_CART) {
             val viewModel: LbCartViewModel = viewModel(factory = factory)
             LbCartScreen(viewModel = viewModel, onBack = { navController.popBackStack() }, onOpenScan = backToScan)
+        }
+
+        // Item Catalog: Open item shows that item's editor (Item Details when view only); back returns to the list.
+        composable(ROUTE_STORE_CATALOG) {
+            val viewModel: com.liquorbee.mobile.catalog.StoreCatalogViewModel = viewModel(factory = factory)
+            com.liquorbee.mobile.catalog.StoreCatalogScreen(viewModel = viewModel, onBack = { navController.popBackStack() },
+                onOpenItem = { itemId -> navController.navigate("$ROUTE_PRICE_CHECK?itemId=${Uri.encode(itemId)}") })
         }
 
         composable(ROUTE_PICK_LISTS) {
@@ -309,7 +320,10 @@ fun LiquorBeeNavHost(app: LiquorBeeApplication) {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
                     PickListViewModel(app.apiService, app.cartStore, app.restockRepository, id,
-                        app.getSharedPreferences("liquorbee_pick_lists", android.content.Context.MODE_PRIVATE)) as T
+                        app.getSharedPreferences("liquorbee_pick_lists", android.content.Context.MODE_PRIVATE),
+                        onOrdersChanged = app.wholesaleAccess::notifyOrdersChanged,
+                        orderIdFor = app.wholesaleAccess::orderIdFor,
+                        noteOrderReady = app.wholesaleAccess::noteReady) as T
             })
             PickListScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
         }
