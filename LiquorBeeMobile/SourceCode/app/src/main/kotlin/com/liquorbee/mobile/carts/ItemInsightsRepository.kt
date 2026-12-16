@@ -1,6 +1,7 @@
 package com.liquorbee.mobile.carts
 
 import com.liquorbee.mobile.core.network.ApiService
+import com.liquorbee.mobile.core.network.ScannerSalesDto
 import com.liquorbee.mobile.core.network.PricingItemDto
 import com.liquorbee.mobile.core.network.ShelfReviewItemDto
 import com.liquorbee.mobile.core.network.Top20RankDto
@@ -32,7 +33,7 @@ enum class ShelfTier(val label: String, val action: String) {
 data class ItemInsightsState(
     val pricing: Map<String, PricingItemDto> = emptyMap(),
     val shelf: Map<String, ShelfReviewItemDto> = emptyMap(),
-    /** 80/20 top sellers by SKU (upper case). */
+    /** 80/20 by POS ItemId for inventory categories, otherwise SKU (upper case). */
     val top20: Map<String, Top20RankDto> = emptyMap(),
     val top20Available: Boolean = false,
     val loaded: Boolean = false,
@@ -43,7 +44,8 @@ data class ItemInsightsState(
     /** Rows are keyed by ItemId and by SKU so either lookup finds them. */
     fun pricingFor(itemId: String?, sku: String?): PricingItemDto? = key(itemId)?.let { pricing[it] } ?: key(sku)?.let { pricing["sku:$it"] }
     fun shelfFor(itemId: String?, sku: String?): ShelfReviewItemDto? = key(itemId)?.let { shelf[it] } ?: key(sku)?.let { shelf["sku:$it"] }
-    fun top20For(sku: String?): Top20RankDto? = key(sku)?.let { top20[it] }
+    fun top20For(itemId: String?, sku: String?, byItemId: Boolean): Top20RankDto? =
+        key(if (byItemId) itemId else sku)?.let { top20[it] }
     private fun key(v: String?) = v?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
 }
 
@@ -77,6 +79,12 @@ class ItemInsightsRepository(private val api: ApiService) {
                 pricingAvailable = p != null, shelfAvailable = s != null, top20Available = t != null
             )
         }
+    }
+
+    suspend fun scannerSales(): Map<String, ScannerSalesDto> {
+        val response = api.getScannerSales()
+        if (!response.isSuccessful) error("Sales unavailable")
+        return response.body().orEmpty().associateBy { it.itemId.trim() }
     }
 
     fun reset() { _state.value = ItemInsightsState() }

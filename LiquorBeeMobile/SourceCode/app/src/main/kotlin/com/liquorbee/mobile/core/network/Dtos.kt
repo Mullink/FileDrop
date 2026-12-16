@@ -716,6 +716,9 @@ data class EmailPickListRequest(val toEmail: String, val message: String? = null
 
 // ---- Item insights on Scan: Margin Monitoring + Shelf Review (same endpoints as those web pages) ----
 
+@Serializable
+data class ScannerSalesDto(val itemId: String, val units7: Double, val units30: Double, val units90: Double)
+
 /** Products/GetTop20PercentItemRanks: one 80/20 top seller (rank 1 = most revenue) out of totalItemCount. */
 @Serializable
 data class Top20RankDto(

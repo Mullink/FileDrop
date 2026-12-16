@@ -290,6 +290,9 @@ interface ApiService {
     @GET("Products/GetGeneralMarkupItems")
     suspend fun getGeneralMarkupItems(): Response<List<PricingItemDto>>
 
+    @GET("Products/GetScannerSales")
+    suspend fun getScannerSales(): Response<List<ScannerSalesDto>>
+
     // 80/20 Rule: the items bringing in 80% of revenue over the lookback, with their revenue rank.
     @GET("Products/GetTop20PercentItemRanks")
     suspend fun getTop20PercentItemRanks(@retrofit2.http.Query("lookbackDays") lookbackDays: Int = 90): Response<List<Top20RankDto>>

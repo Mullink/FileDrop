@@ -3,6 +3,7 @@ package com.liquorbee.mobile.carts
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.liquorbee.mobile.core.network.SubCustomerCatalogItemDto
+import com.liquorbee.mobile.core.network.ScannerSalesDto
 import com.liquorbee.mobile.itemresolve.ItemMatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +113,9 @@ data class ScanUiState(
     val accountsError: String? = null,
     val unknownBarcode: String? = null,
     val lbCanCheckout: Boolean = true,
+    val showForecast: Boolean = false,
+    val salesLoading: Boolean = false,
+    val sales: Map<String, ScannerSalesDto> = emptyMap(),
     /** The barcode just linked to the selected item through the unknown-barcode flow. */
     val linkedBarcode: String? = null,
     /** Set while the selected item came from a case barcode scan. */
@@ -163,7 +167,22 @@ class ScanViewModel(
         }
         viewModelScope.launch {
             val market = runCatching { catalogRepository.market() }.getOrNull()
-            _uiState.value = _uiState.value.copy(lbCanCheckout = market == null || LbMarket.canCheckout(market))
+            val showForecast = !market.isNullOrBlank() && market != LbMarket.MISSISSIPPI
+            _uiState.value = _uiState.value.copy(lbCanCheckout = market == null || LbMarket.canCheckout(market),
+                showForecast = showForecast)
+            if (showForecast) loadSales()
+        }
+    }
+
+    fun loadSales() {
+        if (!_uiState.value.showForecast || _uiState.value.salesLoading) return
+        _uiState.value = _uiState.value.copy(salesLoading = true)
+        viewModelScope.launch {
+            val rows = try {
+                withContext(Dispatchers.Default) { insightsRepository.scannerSales() }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { emptyMap() }
+            _uiState.value = _uiState.value.copy(salesLoading = false, sales = rows)
         }
     }
 

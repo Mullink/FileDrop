@@ -258,6 +258,7 @@ fun LiquorBeeNavHost(app: LiquorBeeApplication) {
                     navController.navigate("$ROUTE_PRICE_CHECK?q=${Uri.encode(q)}&itemId=${Uri.encode(itemId.orEmpty())}&price=${price ?: ""}")
                 },
                 onOpenPickList = { id -> navController.navigate("pick-list/$id") },
+                onOpenPickLists = { navController.navigate(ROUTE_PICK_LISTS) { launchSingleTop = true } },
                 onSwitchToItemEdits = { q ->
                     ScanModePrefs.set(context, ScanMode.ItemEdits)
                     navController.navigate("$ROUTE_PRICE_CHECK?q=${Uri.encode(q)}") {

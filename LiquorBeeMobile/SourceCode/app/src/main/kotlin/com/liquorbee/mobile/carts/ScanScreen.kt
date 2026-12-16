@@ -105,6 +105,7 @@ fun ScanScreen(
     onOpenLbCart: () -> Unit,
     onPriceCheck: (query: String) -> Unit,
     onEditItem: (itemId: String?, query: String, price: Double?) -> Unit,
+    onOpenPickLists: () -> Unit,
     onOpenPickList: (id: Int) -> Unit = {},
     /** Switch to Item edits (Price Check), carrying the current item or search. */
     onSwitchToItemEdits: ((query: String) -> Unit)? = null
@@ -114,8 +115,16 @@ fun ScanScreen(
     val restock by viewModel.restock.collectAsState()
     val reorder by viewModel.reorder.collectAsState()
     val insights by viewModel.insights.collectAsState()
-    val wholesaleEnabled by (LocalContext.current.applicationContext as com.liquorbee.mobile.LiquorBeeApplication)
-        .wholesaleAccess.enabled.collectAsState()
+    val app = LocalContext.current.applicationContext as com.liquorbee.mobile.LiquorBeeApplication
+    val wholesaleEnabled by app.wholesaleAccess.enabled.collectAsState()
+    val prefs = remember { app.getSharedPreferences("scan_screen", android.content.Context.MODE_PRIVATE) }
+    val weeksKey = remember { "forecast_weeks:" + app.tokenStore.username }
+    var weeks by remember { mutableStateOf(prefs.getInt(weeksKey, 1).takeIf { it in 1..8 } ?: 1) }
+    val changeWeeks: (Int) -> Unit = {
+        weeks = it
+        prefs.edit().putInt(weeksKey, it).apply()
+        viewModel.refocus()
+    }
     var reorderSettingsOpen by remember { mutableStateOf(false) }
     var cartsOpen by remember { mutableStateOf(false) }
     // View only (admin PIN not entered): Edit Item becomes Item Details, opening the item read-only.
@@ -196,7 +205,14 @@ fun ScanScreen(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        ItemCard(selected, onClose = viewModel::clearSelection, reorder = reorder, insights = insights,
+                        ItemCard(selected, forecast = {
+                            if (uiState.showForecast) {
+                                HorizontalDivider(Modifier.padding(vertical = 10.dp), color = LbDivider)
+                                ForecastControl(weeks, changeWeeks)
+                                SalesSummary(uiState.sales[selected.itemId?.trim()], selected.qtyOnHand,
+                                    weeks, uiState.salesLoading, viewModel::loadSales)
+                            }
+                        }, onClose = viewModel::clearSelection, reorder = reorder, insights = insights,
                             linkedBarcode = uiState.linkedBarcode, caseScan = uiState.caseScan, onReorderSettings = { reorderSettingsOpen = true },
                             onUseSuggestedPrice = if (!canEditItems) null else { price ->
                                 onEditItem(selected.itemId?.takeIf { it.isNotBlank() },
@@ -226,7 +242,7 @@ fun ScanScreen(
                                     selected.upc?.takeIf { it.isNotBlank() } ?: selected.itemCode.orEmpty(), null) })
                         }
                     }
-                    else -> CenteredMessage {
+                    else -> CenteredMessage(Modifier.verticalScroll(rememberScrollState())) {
                         Box(Modifier.size(72.dp).background(LbActive.copy(alpha = 0.08f), CircleShape), contentAlignment = Alignment.Center) {
                             Icon(Icons.Filled.QrCodeScanner, null, tint = LbActive, modifier = Modifier.size(36.dp))
                         }
@@ -234,7 +250,12 @@ fun ScanScreen(
                         // Nothing scanned yet: both carts, ready to open.
                         UnifiedCarts(carts, lbName = if (uiState.lbCanCheckout) "LB Cart" else "LB List", showWholesale = wholesaleEnabled,
                             onOpenWholesale = onOpenWholesale, onOpenLbCart = onOpenLbCart,
-                            onChangeAccount = viewModel::openAccountPicker, modifier = Modifier.padding(top = 20.dp))
+                            onChangeAccount = viewModel::openAccountPicker, modifier = Modifier.padding(top = 20.dp),
+                            onOpenPickLists = if (uiState.showForecast) onOpenPickLists else null, restockCount = restock.count)
+                        if (uiState.showForecast) {
+                            Box(Modifier.fillMaxWidth().padding(top = 12.dp).background(Color.White, CardShape)
+                                .border(1.dp, LbBorder, CardShape).padding(14.dp)) { ForecastControl(weeks, changeWeeks) }
+                        }
                     }
                 }
             }
@@ -278,7 +299,9 @@ fun ScanScreen(
             UnifiedCarts(carts, lbName = if (uiState.lbCanCheckout) "LB Cart" else "LB List", showWholesale = wholesaleEnabled,
                 onOpenWholesale = { cartsOpen = false; onOpenWholesale() },
                 onOpenLbCart = { cartsOpen = false; onOpenLbCart() },
-                onChangeAccount = { cartsOpen = false; viewModel.openAccountPicker() })
+                onChangeAccount = { cartsOpen = false; viewModel.openAccountPicker() },
+                onOpenPickLists = if (uiState.showForecast) ({ cartsOpen = false; onOpenPickLists() }) else null,
+                restockCount = restock.count)
         }
     }
 
@@ -312,6 +335,7 @@ private fun SearchResults(uiState: ScanUiState, onSelect: (SubCustomerCatalogIte
 @Composable
 private fun ItemCard(
     item: SubCustomerCatalogItemDto,
+    forecast: @Composable () -> Unit,
     onClose: () -> Unit,
     reorder: ReorderState,
     insights: ItemInsightsState,
@@ -343,6 +367,7 @@ private fun ItemCard(
                 }
             }
         }
+        forecast()
         // Status lines: barcode link, reorder (tap to change the setting), margin, shelf review, 80/20.
         val lines = buildList {
             if (caseScan != null) add(Status("Case", "Case of ${caseScan.size} scanned · Wholesale and Restock add ${caseScan.size} bottles per tap",
@@ -358,7 +383,7 @@ private fun ItemCard(
             shelfStatus(item, insights)?.let { (text, color, detail) -> add(Status("Shelf", text, color, detail)) }
                 // Shelf Review only covers items with stock on hand.
                 ?: if (insights.shelfAvailable && item.qtyOnHand <= 0) add(Status("Shelf", "Not reviewed · no stock on hand", LbMuted)) else Unit
-            top20Status(item, insights)?.let { (text, color, detail) -> add(Status("80/20", text, color, detail)) }
+            top20Status(item, insights, reorder.config?.useInventoryCategories)?.let { (text, color, detail) -> add(Status("80/20", text, color, detail)) }
             if (isEmpty() && insights.loading) add(Status("Status", "Loading margin and shelf review…", LbMuted))
         }
         if (lines.isNotEmpty()) StatusPanel(lines)
@@ -411,14 +436,17 @@ private fun StatusPanel(lines: List<Status>) {
 }
 
 /** 80/20 Rule (last 90 days): a top seller, with its revenue rank, or not one. */
-private fun top20Status(item: SubCustomerCatalogItemDto, insights: ItemInsightsState): Triple<String, Color, String?>? {
-    if (!insights.top20Available) return null
-    val row = insights.top20For(item.itemCode)
-        ?: return Triple("Not a top seller · outside the items that make 80% of revenue", LbMuted, "Last 90 days")
+private fun top20Status(item: SubCustomerCatalogItemDto, insights: ItemInsightsState, byItemId: Boolean?): Triple<String, Color, String?>? {
+    if (!insights.top20Available || byItemId == null) return null
+    val code = if (byItemId) item.itemId else item.itemCode
+    if (code.isNullOrBlank() || insights.top20.isEmpty()) return Triple("Rank unavailable", LbMuted, null)
+    val group = if (byItemId) "items that make 80% of revenue" else "top 20% by revenue"
+    val row = insights.top20For(item.itemId, item.itemCode, byItemId)
+        ?: return Triple("Not a top seller · outside the $group", LbMuted, "Last 90 days")
     val detail = listOfNotNull(row.totalRevenue?.let { "${money(it)} revenue" },
         row.totalQtySold?.let { "${it.toInt()} sold" }, "last 90 days").joinToString(" · ")
     val of = if (row.totalItemCount > 0) " of ${row.totalItemCount}" else ""
-    return Triple("Top seller #${row.rank} · one of the items that make 80% of revenue", LbGood, detail.let { "#${row.rank}$of · $it" })
+    return Triple("Top seller #${row.rank} · $group", LbGood, detail.let { "#${row.rank}$of · $it" })
 }
 
 @Composable
@@ -546,6 +574,7 @@ private fun TileStep(icon: ImageVector, label: String, enabled: Boolean, onClick
 private fun UnifiedCarts(
     carts: CartsSnapshot, lbName: String, showWholesale: Boolean,
     onOpenWholesale: () -> Unit, onOpenLbCart: () -> Unit, onChangeAccount: () -> Unit,
+    onOpenPickLists: (() -> Unit)?, restockCount: Int,
     modifier: Modifier = Modifier
 ) {
     Column(modifier.fillMaxWidth().background(Color.White, CardShape).border(1.dp, LbBorder, CardShape)) {
@@ -559,6 +588,12 @@ private fun UnifiedCarts(
         val c = carts.lbCount
         CartRow(Icons.Filled.ShoppingCart, LbAccent, lbName,
             if (c == 0) "Empty" else "$c ${if (c == 1) "case" else "cases"}", c, onOpen = onOpenLbCart)
+        if (onOpenPickLists != null) {
+            HorizontalDivider(color = LbDivider)
+            CartRow(Icons.Filled.Inventory2, RestockAccent, "Pick Lists",
+                if (restockCount == 0) "Restock list is empty" else "$restockCount on Restock",
+                restockCount, onOpen = onOpenPickLists)
+        }
     }
 }
 
