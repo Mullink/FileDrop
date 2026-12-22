@@ -96,6 +96,8 @@ data class InventoryUiState(
     val showCreateNewItemDialog: Boolean = false,
     val newItemName: String = "",
     val newItemSku: String = "",
+    val newItemCategoryId: String = "",
+    val newItemCategories: List<InventoryCategoryDto> = emptyList(),
     val newItemUpc: String = "",
     val recentHistory: List<InventoryHistoryDto> = emptyList(),
     val showSessionOptionsDialog: Boolean = false,
@@ -643,10 +645,20 @@ class InventoryViewModel(
         }
         _uiState.value = _uiState.value.copy(
             showCreateNewItemDialog = true,
+            newItemCategoryId = "",
             newItemName = "",
             newItemSku = "",
             newItemUpc = prefillUpc
         )
+        if (_uiState.value.newItemCategories.isEmpty()) viewModelScope.launch {
+            val categories = runCatching { apiService.getCreateItemDefaults(null, null, null).body()?.categories }
+                .getOrNull().orEmpty()
+            _uiState.value = _uiState.value.copy(newItemCategories = categories)
+        }
+    }
+
+    fun onNewItemCategoryChanged(id: String) {
+        _uiState.value = _uiState.value.copy(newItemCategoryId = id)
     }
 
     fun dismissCreateNewItemDialog() {
@@ -680,7 +692,8 @@ class InventoryViewModel(
 
         viewModelScope.launch {
             val response = runCatching {
-                apiService.createNewItemInSession(CreateNewItemInSessionRequest(sessionId, name, sku, upc))
+                apiService.createNewItemInSession(CreateNewItemInSessionRequest(sessionId, name, sku, upc,
+                    categoryId = state.newItemCategoryId.takeIf { it.isNotBlank() }))
             }.getOrNull()
 
             if (response?.isSuccessful == true) {

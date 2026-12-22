@@ -166,7 +166,8 @@ data class CreateNewItemInSessionRequest(
     val sessionId: Int,
     val itemName: String,
     val itemCode: String,
-    val barcode: String
+    val barcode: String,
+    val categoryId: String? = null
 )
 
 @Serializable
@@ -420,7 +421,8 @@ data class CreateItemForPORequest(
     val unitCost: Double,
     val price: Double,
     val msrp: Double,
-    val qtyInHand: Int
+    val qtyInHand: Int,
+    val categoryId: String? = null
 )
 
 /**
@@ -442,6 +444,7 @@ data class CreatedItemDto(
 // Products/GetCreateItemDefaults - every field may be null (no price book match / no markup set up).
 @Serializable
 data class CreateItemDefaultsDto(
+    val categories: List<InventoryCategoryDto> = emptyList(),
     val sku: String? = null,
     val skuSource: String? = null,
     val unitCost: Double? = null,

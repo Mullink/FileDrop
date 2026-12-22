@@ -12,8 +12,8 @@ android {
         applicationId = "com.liquorbee.mobile"
         minSdk = 24
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.7.3"
+        versionCode = 18
+        versionName = "1.7.4"
         // Sent as X-Lark-Environment: the devices talk to the dev server for quick turnarounds but must
         // see the store's real wholesale orders. A PROD server ignores it. -PlbEnvironment=TEST for test data.
         val larkEnvironment = (project.findProperty("lbEnvironment") as String?) ?: "PROD"

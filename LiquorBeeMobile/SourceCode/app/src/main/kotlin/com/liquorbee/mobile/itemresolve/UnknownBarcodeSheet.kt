@@ -475,6 +475,9 @@ private fun CreateForm(state: UnknownBarcodeState, viewModel: UnknownBarcodeView
     OutlinedTextField(value = f.name, onValueChange = viewModel::onNameTyped, label = { Text("Item name *") },
         singleLine = false, minLines = 1, maxLines = 3, shape = Shape6, modifier = Modifier.fillMaxWidth())
     NameFormatPicker(f.nameStyle, f.nameEdited) { viewModel.setNameStyle(it) }
+    CreateCategoryPicker(state.categories, f.categoryId, state.working) {
+        viewModel.updateForm(f.copy(categoryId = it))
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(value = f.sku, onValueChange = { viewModel.updateForm(f.copy(sku = it, skuGenerated = false)) },
             label = { Text("SKU *") }, singleLine = true, shape = Shape6, modifier = Modifier.weight(1.2f),

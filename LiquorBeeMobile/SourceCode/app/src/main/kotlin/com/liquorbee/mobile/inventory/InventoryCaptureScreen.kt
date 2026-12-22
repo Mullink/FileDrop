@@ -1,5 +1,7 @@
 package com.liquorbee.mobile.inventory
 
+import com.liquorbee.mobile.itemresolve.CreateCategoryPicker
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -155,7 +157,7 @@ fun InventoryCaptureView(uiState: InventoryUiState, viewModel: InventoryViewMode
             onDismissRequest = viewModel::dismissCreateNewItemDialog,
             title = { Text("Create New Item") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
                         value = uiState.newItemName,
                         onValueChange = viewModel::onNewItemNameChanged,
@@ -177,6 +179,9 @@ fun InventoryCaptureView(uiState: InventoryUiState, viewModel: InventoryViewMode
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     )
+                    Spacer(Modifier.height(8.dp))
+                    CreateCategoryPicker(uiState.newItemCategories, uiState.newItemCategoryId,
+                        onSelect = viewModel::onNewItemCategoryChanged)
                 }
             },
             confirmButton = { TextButton(onClick = viewModel::submitNewItem) { Text("Create") } },

@@ -7,6 +7,7 @@ import com.liquorbee.mobile.carts.upcMatches
 import com.liquorbee.mobile.core.network.ApiService
 import com.liquorbee.mobile.core.network.CreateItemForPORequest
 import com.liquorbee.mobile.core.network.CreatedItemDto
+import com.liquorbee.mobile.core.network.InventoryCategoryDto
 import com.liquorbee.mobile.core.network.ItemCatalogSearchDto
 import com.liquorbee.mobile.core.network.ItemMetaDataDto
 import com.liquorbee.mobile.core.network.ItemResolveRequest
@@ -148,6 +149,7 @@ fun catalogItemName(name: String, sizeRaw: String?, sku: String?): String {
 }
 
 data class CreateItemForm(
+    val categoryId: String = "",
     val name: String = "",
     /** Plain product name (no size / SKU suffix) the format is built from; blank = nothing to build. */
     val baseName: String = "",
@@ -194,6 +196,7 @@ data class UnknownBarcodeState(
     val manualSearched: String? = null,
     val creating: Boolean = false,
     val form: CreateItemForm = CreateItemForm(),
+    val categories: List<InventoryCategoryDto> = emptyList(),
     val linkOptions: LinkOptions? = null,
     val working: Boolean = false,
     val error: String? = null,
@@ -537,7 +540,7 @@ class UnknownBarcodeViewModel(
 
     fun openCreate() {
         val p = _state.value.identified
-        _state.value = _state.value.copy(creating = true, error = null, form = CreateItemForm(
+        _state.value = _state.value.copy(creating = true, error = null, categories = emptyList(), form = CreateItemForm(
             name = p?.name.orEmpty(),
             baseName = p?.let { plainItemName(it.name, it.sku) }.orEmpty(),
             sizeRaw = p?.sizeLabel ?: p?.size,
@@ -562,6 +565,7 @@ class UnknownBarcodeViewModel(
             val d = runCatching { api.getCreateItemDefaults(p?.sku?.takeIf { it.isNotBlank() }, p?.universalSku, p?.cost?.takeIf { it > 0 }) }
                 .getOrNull()?.takeIf { it.isSuccessful }?.body()
             if (d == null) { ensureSku(); return@launch }
+            if (_state.value.creating) _state.value = _state.value.copy(categories = d.categories)
             // A code borrowed from other stores is no good if this store already uses it for another item,
             // and never replaces our own LB- universal SKU.
             val catalogSku = d.sku?.trim()?.takeIf { it.isNotEmpty() && (d.skuSource == "Request" || (p?.lbSku == null && !storeUsesSku(it))) }
@@ -655,6 +659,7 @@ class UnknownBarcodeViewModel(
         viewModelScope.launch {
             try {
                 val response = api.createItemForManualPO(CreateItemForPORequest(
+                    categoryId = f.categoryId.takeIf { it.isNotBlank() },
                     name = f.name.trim(), sku = f.sku.trim(), upc = f.upc.trim(),
                     unitsPerCase = units!!, unitCost = f.cost.toDoubleOrNull() ?: 0.0,
                     price = price!!, msrp = price, qtyInHand = f.qtyInHand.toIntOrNull() ?: 0))

@@ -424,7 +424,7 @@ private fun EditField(label: String, value: String, disabled: Boolean, keyboard:
 }
 
 @Composable
-private fun PopupPicker(label: String, selectedId: String, options: List<Pair<String, String>>, fallback: String,
+internal fun PopupPicker(label: String, selectedId: String, options: List<Pair<String, String>>, fallback: String,
     disabled: Boolean, onSelect: (String) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
